@@ -216,7 +216,6 @@ export const SearchView: React.FC<SearchViewProps> = ({
     }
   };
 
-  // Instant 0ms cache hit + smooth non-blocking refresh while typing
   useEffect(() => {
     const trimmed = query.trim();
     if (!trimmed) {
@@ -245,7 +244,6 @@ export const SearchView: React.FC<SearchViewProps> = ({
     }
 
     let cancelled = false;
-    // Only show skeleton loader if we have zero previous results on screen
     if (!hasSearched) {
       setLoading(true);
     }
@@ -356,7 +354,6 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
   return (
     <div className="min-h-full pb-64 px-4 sm:px-6 lg:px-8 pt-4 pb-12">
-      {/* Mobile / Inline Search Bar */}
       <div className="md:hidden sticky top-0 z-30 bg-[#0b0f14] py-2 mb-3" ref={mobileSearchWrapRef}>
         <div className="relative">
           <SearchIcon
@@ -411,7 +408,6 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
       </div>
 
-      {/* Regional Quick-Filter Pills */}
       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 mb-4">
         {REGION_FILTER_OPTIONS.map((opt) => {
           const active = regionFilter === opt.id;
@@ -432,7 +428,6 @@ export const SearchView: React.FC<SearchViewProps> = ({
         })}
       </div>
 
-      {/* Instant Result Category Chips */}
       {query.trim() && (
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 mb-4">
           {RESULT_CATEGORY_TABS.map((tab) => {
@@ -475,7 +470,6 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
       )}
 
-      {/* Language-Smart Intent Indicator */}
       {query.trim() && langIntent.hasExplicitModifier && langIntent.language && (
         <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-[#B3B3B3]">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#1DB954]/12 border border-[#1DB954]/25 text-[#1DB954] font-semibold">
@@ -494,7 +488,6 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
       )}
 
-      {/* Smart Phonetic/Fuzzy Correction Hint */}
       {query.trim() && queryPlan.correctedDisplay && (
         <div className="mb-4 flex items-center gap-2 text-xs text-[#B3B3B3]">
           <Sparkles size={13} className="text-[#1DB954] shrink-0" />
@@ -509,7 +502,6 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
       )}
 
-      {/* Empty Search State */}
       {!query.trim() && (
         <div className="space-y-9">
           {recentSearches.length > 0 && (
@@ -724,7 +716,6 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
       )}
 
-      {/* Initial Loading State (only shown on first search before any results exist) */}
       {query.trim() && loading && !hasSearched && (
         <div className="space-y-9" aria-busy="true" aria-label="Searching music">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -760,7 +751,6 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
       )}
 
-      {/* Search Results */}
       {query.trim() && hasSearched && (
         <div className="space-y-9">
           {songs.length === 0 && artists.length === 0 && albums.length === 0 ? (
@@ -915,3 +905,356 @@ export const SearchView: React.FC<SearchViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setCategoryTab('songs')}
+                          className="text-xs font-bold text-[#B3B3B3] hover:text-white cursor-pointer"
+                        >
+                          See all ({songs.length})
+                        </button>
+                      )}
+                    </div>
+                    <div className="space-y-0.5">
+                      {songs.slice(0, 4).map((song, idx) => (
+                        <TrackRow
+                          key={song.id}
+                          track={song}
+                          index={idx}
+                          trackList={songs}
+                          onSelectArtist={onSelectArtist}
+                          onRequestAddToPlaylist={onRequestAddToPlaylist}
+                          showAlbum={false}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {categoryTab === 'songs' && (
+                <section>
+                  <h2 className="text-xl font-bold text-white mb-3">
+                    Songs ({songs.length})
+                  </h2>
+                  {songs.length === 0 ? (
+                    <p className="text-sm text-[#B3B3B3] py-8">No matching songs found.</p>
+                  ) : (
+                    <div className="space-y-0.5">
+                      {songs.map((song, idx) => (
+                        <TrackRow
+                          key={song.id}
+                          track={song}
+                          index={idx}
+                          trackList={songs}
+                          onSelectArtist={onSelectArtist}
+                          onRequestAddToPlaylist={onRequestAddToPlaylist}
+                          showPlayCount
+                        />
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {(categoryTab === 'all' || categoryTab === 'albums') && albums.length > 0 && (
+                <section>
+                  <div className="flex items-center justify-between mb-4">
+                    <h2 className="text-xl font-bold text-white">Albums &amp; Movies</h2>
+                    {categoryTab === 'all' && albums.length > 6 && (
+                      <button
+                        type="button"
+                        onClick={() => setCategoryTab('albums')}
+                        className="text-xs font-bold text-[#B3B3B3] hover:text-white cursor-pointer"
+                      >
+                        See all ({albums.length})
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex overflow-x-auto no-scrollbar snap-x gap-3.5 sm:grid sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 sm:gap-4">
+                    {(categoryTab === 'albums' ? albums : albums.slice(0, 6)).map((album) => (
+                      <button
+                        key={album.id}
+                        type="button"
+                        onClick={() => {
+                          saveRecentSearch(album.name, guest?.guestId);
+                          onSelectAlbum(album);
+                        }}
+                        className="group w-[154px] shrink-0 snap-start sm:w-auto bg-[#181818] hover:bg-[#282828] rounded-lg p-3.5 text-left transition-colors cursor-pointer"
+                      >
+                        <div className="aspect-square w-full mb-3 rounded-md overflow-hidden shadow-lg">
+                          <MediaArtwork
+                            src={album.image}
+                            alt={album.name}
+                            variant="album"
+                            className="w-full h-full rounded-md group-hover:scale-[1.03] transition-transform"
+                            iconSize={34}
+                          />
+                        </div>
+                        <p className="text-sm font-semibold text-white truncate">{album.name}</p>
+                        <p className="text-xs text-[#B3B3B3] truncate mt-0.5">
+                          {album.year ? `${album.year} · ` : ''}
+                          {album.artistText}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {categoryTab === 'albums' && albums.length === 0 && (
+                <p className="text-sm text-[#B3B3B3] py-8">
+                  No matching albums or soundtracks found for “{query}”.
+                </p>
+              )}
+
+              {(categoryTab === 'all' || categoryTab === 'artists') && artists.length > 0 && (
+                <section>
+                  <div className="flex items-center justify-between mb-4">
+                    <h2 className="text-xl font-bold text-white">Artists</h2>
+                    {categoryTab === 'all' && artists.length > 6 && (
+                      <button
+                        type="button"
+                        onClick={() => setCategoryTab('artists')}
+                        className="text-xs font-bold text-[#B3B3B3] hover:text-white cursor-pointer"
+                      >
+                        See all ({artists.length})
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex overflow-x-auto no-scrollbar snap-x gap-3.5 sm:grid sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 sm:gap-4">
+                    {(categoryTab === 'artists' ? artists : artists.slice(0, 6)).map((artist) => (
+                      <button
+                        key={artist.id}
+                        type="button"
+                        onClick={() => {
+                          saveRecentSearch(artist.name, guest?.guestId);
+                          onSelectArtist(artist);
+                        }}
+                        className="group w-[148px] shrink-0 snap-start sm:w-auto bg-[#181818] hover:bg-[#282828] rounded-lg p-3.5 text-left transition-colors cursor-pointer"
+                      >
+                        <div className="aspect-square w-full mb-3 rounded-full overflow-hidden shadow-lg">
+                          <MediaArtwork
+                            src={artist.image}
+                            alt={artist.name}
+                            variant="artist"
+                            className="w-full h-full rounded-full group-hover:scale-[1.03] transition-transform"
+                            iconSize={34}
+                          />
+                        </div>
+                        <p className="text-sm font-semibold text-white truncate">{artist.name}</p>
+                        <p className="text-xs text-[#B3B3B3] mt-0.5">Artist</p>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {categoryTab === 'artists' && artists.length === 0 && (
+                <p className="text-sm text-[#B3B3B3] py-8">
+                  No matching artists found for “{query}”.
+                </p>
+              )}
+
+              {categoryTab === 'all' && languageVersions.length >= 2 && (
+                <section>
+                  <div className="flex items-center justify-between mb-3.5">
+                    <div>
+                      <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                        <Globe size={18} className="text-[#1DB954]" />
+                        <span>Language Versions</span>
+                      </h2>
+                      <p className="text-xs text-[#B3B3B3] mt-0.5">
+                        Available across {languageVersions.map((g) => g.language).join(', ')}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCategoryTab('versions')}
+                      className="text-xs font-bold text-[#B3B3B3] hover:text-white cursor-pointer"
+                    >
+                      View all ({languageVersions.length})
+                    </button>
+                  </div>
+                  <div className="flex overflow-x-auto no-scrollbar snap-x gap-3.5 sm:grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 sm:gap-3.5">
+                    {languageVersions.map((group) => {
+                      const featured = group.tracks[0];
+                      if (!featured) return null;
+                      const isFeaturedActive = currentTrack?.id === featured.id;
+                      return (
+                        <button
+                          key={group.language}
+                          type="button"
+                          onClick={() => {
+                            if (isFeaturedActive) togglePlayPause();
+                            else playTrack(featured, group.tracks);
+                          }}
+                          className="group w-[190px] shrink-0 snap-start sm:w-auto bg-[#181818] hover:bg-[#282828] border border-white/[0.06] rounded-lg p-3 text-left transition-colors cursor-pointer flex items-center gap-3"
+                        >
+                          <div className="relative w-12 h-12 rounded-md overflow-hidden shrink-0 shadow-md">
+                            <MediaArtwork
+                              src={featured.image}
+                              alt={featured.title}
+                              variant="track"
+                              className="w-full h-full rounded-md"
+                              iconSize={20}
+                            />
+                            <div className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                              {isFeaturedActive && isPlaying ? (
+                                <Pause size={16} fill="currentColor" />
+                              ) : (
+                                <Play size={16} fill="currentColor" className="ml-0.5" />
+                              )}
+                            </div>
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-[#1DB954]">
+                              {group.language}
+                            </span>
+                            <p
+                              className={`text-xs font-bold truncate mt-0.5 ${
+                                isFeaturedActive ? 'text-[#1DB954]' : 'text-white'
+                              }`}
+                            >
+                              {featured.title}
+                            </p>
+                            <p className="text-[11px] text-[#B3B3B3] truncate">
+                              {featured.localizedSubtitle || featured.album || featured.artistText}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {categoryTab === 'versions' && (
+                <section className="space-y-4">
+                  <div>
+                    <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                      <Globe size={19} className="text-[#1DB954]" />
+                      <span>Language Versions for “{langIntent.coreQuery || query}”</span>
+                    </h2>
+                    <p className="text-xs text-[#B3B3B3] mt-1">
+                      Play official Hindi, Tamil, Telugu, Malayalam, and Kannada dubbed or original editions side-by-side
+                    </p>
+                  </div>
+
+                  {loadingVersions && languageVersions.length === 0 ? (
+                    <div className="flex items-center gap-2.5 py-10 text-sm text-[#B3B3B3]">
+                      <Loader2 size={18} className="animate-spin text-[#1DB954]" />
+                      <span>Finding all regional language versions...</span>
+                    </div>
+                  ) : languageVersions.length === 0 ? (
+                    <div className="bg-[#181818] rounded-xl p-6 text-center">
+                      <p className="text-sm text-[#B3B3B3]">
+                        No multi-language editions found for “{query}”. Try a pan-India movie track like “Hukum” or “Kesariya”.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                      {languageVersions.map((group) => (
+                        <div
+                          key={group.language}
+                          className="bg-[#181818] border border-white/[0.07] rounded-xl p-4 flex flex-col gap-3"
+                        >
+                          <div className="flex items-center justify-between border-b border-white/[0.08] pb-2.5">
+                            <div className="flex items-center gap-2">
+                              <span className="w-2 h-2 rounded-full bg-[#1DB954]" />
+                              <h3 className="text-sm font-bold text-white">
+                                {group.language} Version
+                              </h3>
+                            </div>
+                            <span className="text-[11px] font-mono tabular-nums text-[#8A8A8A]">
+                              {group.tracks.length} {group.tracks.length === 1 ? 'track' : 'tracks'}
+                            </span>
+                          </div>
+
+                          <div className="space-y-2">
+                            {group.tracks.map((track) => {
+                              const active = currentTrack?.id === track.id;
+                              return (
+                                <div
+                                  key={track.id}
+                                  onClick={() => {
+                                    if (active) togglePlayPause();
+                                    else playTrack(track, group.tracks);
+                                  }}
+                                  role="button"
+                                  tabIndex={0}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      if (active) togglePlayPause();
+                                      else playTrack(track, group.tracks);
+                                    }
+                                  }}
+                                  className={`group flex items-center gap-3 p-2 rounded-lg transition-colors cursor-pointer ${
+                                    active ? 'bg-white/[0.09]' : 'hover:bg-white/[0.07]'
+                                  }`}
+                                >
+                                  <div className="relative w-12 h-12 rounded-md overflow-hidden shrink-0 shadow-md">
+                                    <MediaArtwork
+                                      src={track.image}
+                                      alt={track.title}
+                                      variant="track"
+                                      className="w-full h-full rounded-md"
+                                      iconSize={20}
+                                    />
+                                    <div className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                                      {active && isPlaying ? (
+                                        <Pause size={16} fill="currentColor" />
+                                      ) : (
+                                        <Play size={16} fill="currentColor" className="ml-0.5" />
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <p
+                                      className={`text-sm font-semibold truncate ${
+                                        active ? 'text-[#1DB954]' : 'text-white'
+                                      }`}
+                                    >
+                                      {track.title}
+                                    </p>
+                                    <p className="text-xs text-[#B3B3B3] truncate">
+                                      {track.artistText}
+                                    </p>
+                                    {(track.localizedSubtitle || track.album) && (
+                                      <p className="text-[11px] text-[#1DB954]/90 truncate mt-0.5">
+                                        {track.localizedSubtitle || `From "${track.album}"`}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {categoryTab === 'all' && songs.length > 4 && (
+                <section>
+                  <h2 className="text-xl font-bold text-white mb-3">All Matching Tracks</h2>
+                  <div className="space-y-0.5">
+                    {songs.slice(4).map((song, idx) => (
+                      <TrackRow
+                        key={song.id}
+                        track={song}
+                        index={idx + 4}
+                        trackList={songs}
+                        onSelectArtist={onSelectArtist}
+                        onRequestAddToPlaylist={onRequestAddToPlaylist}
+                        showPlayCount
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
