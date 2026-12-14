@@ -1,21 +1,11 @@
 interface Env {}
 
-const PIPED_INSTANCES = [
-  'https://pipedapi.kavin.rocks',
-  'https://pipedapi.tokhmi.xyz',
-  'https://pipedapi.moomoo.me',
-  'https://api.piped.projectsegfau.lt',
-  'https://pipedapi.adminforge.de',
+const SAAVN_BASES = [
+  'https://saavn.dev/api',
+  'https://saavn.sumit.co/api',
 ];
 
-const INVIDIOUS_INSTANCES = [
-  'https://inv.nadeko.net',
-  'https://invidious.nerdvpn.de',
-  'https://yt.artemislena.eu',
-  'https://invidious.protokolla.fi',
-];
-
-async function fetchJsonWithTimeout(url: string, ms = 4000): Promise<any> {
+async function fetchJsonWithTimeout(url: string, ms = 4500): Promise<any> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
   try {
@@ -35,42 +25,52 @@ async function fetchJsonWithTimeout(url: string, ms = 4000): Promise<any> {
   }
 }
 
-async function resolveDirectAudioFromEdge(videoId: string): Promise<string[]> {
-  // Race Piped mirrors from Cloudflare Edge
-  const pipedPromises = PIPED_INSTANCES.map(async (base) => {
-    const data = await fetchJsonWithTimeout(`${base}/streams/${videoId}`, 3800);
-    const streams = Array.isArray(data?.audioStreams) ? data.audioStreams : [];
-    const sorted = streams
-      .filter((s: any) => typeof s?.url === 'string' && s.url.startsWith('http'))
-      .sort((a: any, b: any) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
-    return sorted.map((s: any) => s.url as string);
-  });
-
-  const invPromises = INVIDIOUS_INSTANCES.map(async (base) => {
-    const data = await fetchJsonWithTimeout(`${base}/api/v1/videos/${videoId}`, 3800);
-    const formats = Array.isArray(data?.adaptiveFormats) ? data.adaptiveFormats : [];
-    const audioOnly = formats
-      .filter((f: any) => String(f?.type || '').startsWith('audio/') && typeof f?.url === 'string')
-      .sort((a: any, b: any) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
-    return audioOnly.map((f: any) => f.url as string);
-  });
-
-  const allResults = await Promise.all([...pipedPromises, ...invPromises]);
+function extractAudioUrlsFromSaavnSong(song: any): string[] {
+  const list = Array.isArray(song?.downloadUrl) ? song.downloadUrl : [];
+  const preferred = ['160kbps', '320kbps', '96kbps', '48kbps'];
   const urls: string[] = [];
-  for (const list of allResults) {
-    for (const u of list) {
-      if (u && !urls.includes(u)) urls.push(u);
+
+  for (const q of preferred) {
+    const item = list.find((d: any) => d?.quality === q && (d?.url || d?.link));
+    const raw = String(item?.url || item?.link || '').replace(/^http:\/\//i, 'https://');
+    if (raw.startsWith('https://') && !urls.includes(raw)) {
+      urls.push(raw);
+    }
+  }
+  for (const d of list) {
+    const raw = String(d?.url || d?.link || '').replace(/^http:\/\//i, 'https://');
+    if (raw.startsWith('https://') && !urls.includes(raw)) {
+      urls.push(raw);
     }
   }
   return urls;
 }
 
+async function resolveSaavnAudioByQuery(query: string): Promise<string[]> {
+  const q = query.trim();
+  if (!q) return [];
+
+  for (const base of SAAVN_BASES) {
+    const data = await fetchJsonWithTimeout(
+      `${base}/search/songs?query=${encodeURIComponent(q)}&limit=5`,
+      4000
+    );
+    const results = Array.isArray(data?.data?.results) ? data.data.results : [];
+    for (const song of results) {
+      const urls = extractAudioUrlsFromSaavnSong(song);
+      if (urls.length > 0) {
+        return urls;
+      }
+    }
+  }
+  return [];
+}
+
 export const onRequest: PagesFunction<Env> = async (context) => {
   const url = new URL(context.request.url);
-  const videoId = url.searchParams.get('v') || '';
+  const query = url.searchParams.get('q') || '';
   const proxyTarget = url.searchParams.get('proxy') || '';
 
-  // Mode 1: Proxy actual audio bytes with Range support so iOS Safari, Android Chrome & APK play natively in background
   if (proxyTarget) {
     try {
       const targetUrl = new URL(proxyTarget);
@@ -79,6 +79,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       }
       const upstreamHeaders: Record<string, string> = {
         'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36',
+        Referer: 'https://www.jiosaavn.com/',
       };
       const rangeHeader = context.request.headers.get('Range');
       if (rangeHeader) {
@@ -106,18 +107,16 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     }
   }
 
-  // Mode 2: Resolve stream URLs for a YouTube videoId
-  if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+  if (!query.trim()) {
     return new Response(JSON.stringify({ urls: [] }), {
-      status: 400,
+      status: 200,
       headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
     });
   }
 
-  const rawUrls = await resolveDirectAudioFromEdge(videoId);
+  const rawUrls = await resolveSaavnAudioByQuery(query);
   const origin = url.origin;
-  // Provide both direct URLs and same-origin proxied URLs (bypasses IP/CORS locks on mobile Chrome & iOS Safari)
-  const proxiedUrls = rawUrls.slice(0, 3).map((u) => `${origin}/api/stream?proxy=${encodeURIComponent(u)}`);
+  const proxiedUrls = rawUrls.slice(0, 2).map((u) => `${origin}/api/stream?proxy=${encodeURIComponent(u)}`);
 
   return new Response(
     JSON.stringify({
@@ -127,7 +126,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       headers: {
         'Content-Type': 'application/json',
         'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'public, max-age=1800',
+        'Cache-Control': 'no-store',
       },
     }
   );
