@@ -73,7 +73,7 @@ function loadYouTubeIframeApi(): Promise<YTGlobal> {
     const timeout = window.setTimeout(() => {
       apiLoadPromise = null;
       reject(new Error('YouTube IFrame API load timeout'));
-    }, 12000);
+    }, 10000);
 
     const prevReady = window.onYouTubeIframeAPIReady;
     window.onYouTubeIframeAPIReady = () => {
@@ -139,7 +139,9 @@ class YouTubeIframeController {
   private readyPromise: Promise<YTPlayerInstance> | null = null;
   private callbacks: YtControllerCallbacks | null = null;
   private syncTimer: number | null = null;
-  private active = false; private __psDurCap = 0; private userPaused = false;
+  private active = false;
+  private userPaused = false;
+  private currentStatus: YtPlayerStatus = 'unstarted';
   private desiredVolume = 85;
   private desiredMuted = false;
   private desiredRate = 1;
@@ -148,22 +150,36 @@ class YouTubeIframeController {
     this.callbacks = callbacks;
   }
 
+  public getStatus(): YtPlayerStatus {
+    return this.currentStatus;
+  }
+
+  public warmUp(): void {
+    if (typeof window === 'undefined') return;
+    void this.ensurePlayer().catch(() => {});
+  }
+
   private mapState(state: number): YtPlayerStatus {
     switch (state) {
-      case 0: return 'ended';
-      case 1: return 'playing';
-      case 2: return 'paused';
-      case 3: return 'buffering';
-      case 5: return 'cued';
-      default: return 'unstarted';
+      case 0:
+        return 'ended';
+      case 1:
+        return 'playing';
+      case 2:
+        return 'paused';
+      case 3:
+        return 'buffering';
+      case 5:
+        return 'cued';
+      default:
+        return 'unstarted';
     }
   }
 
-  private startSyncTicker(): void { const w=window as any; this.__psDurCap=Number(w.__psTrackDur||0);
+  private startSyncTicker(): void {
     this.stopSyncTicker();
     this.syncTimer = window.setInterval(() => {
       if (!this.active || !this.player || !this.callbacks) return;
-      
       try {
         const currentTime = Number(this.player.getCurrentTime?.() || 0);
         const duration = Number(this.player.getDuration?.() || 0);
@@ -171,7 +187,7 @@ class YouTubeIframeController {
           this.callbacks.onTimeUpdate(Math.max(0, currentTime), Math.max(0, duration));
         }
       } catch {}
-    }, 400);
+    }, 350);
   }
 
   private stopSyncTicker(): void {
@@ -193,7 +209,7 @@ class YouTubeIframeController {
         const timeout = window.setTimeout(() => {
           this.readyPromise = null;
           reject(new Error('YouTube player ready timeout'));
-        }, 12000);
+        }, 10000);
 
         const isLocalhost =
           typeof window !== 'undefined' &&
@@ -234,6 +250,25 @@ class YouTubeIframeController {
             onStateChange: (ev) => {
               if (!this.active) return;
               const status = this.mapState(ev.data);
+              this.currentStatus = status;
+
+              // Auto-resume if mobile browser/WebView paused iframe when screen locked
+              if (
+                status === 'paused' &&
+                !this.userPaused &&
+                typeof document !== 'undefined' &&
+                document.hidden
+              ) {
+                window.setTimeout(() => {
+                  if (this.active && !this.userPaused) {
+                    try {
+                      ev.target.playVideo();
+                    } catch {}
+                  }
+                }, 140);
+                return;
+              }
+
               if (status === 'playing') {
                 this.startSyncTicker();
                 try {
@@ -275,7 +310,11 @@ class YouTubeIframeController {
     this.desiredVolume = Math.round(Math.min(1, Math.max(0, options.volume)) * 100);
     this.desiredMuted = options.muted;
     this.desiredRate = options.playbackRate;
-    this.active = true; this.userPaused = false; (window as any).__psUserPaused = false; (window as any).__psEnsureYt = this.ensurePlayingIfActive.bind(this);
+    this.active = true;
+    this.userPaused = false;
+    this.currentStatus = 'buffering';
+    (window as any).__psUserPaused = false;
+    (window as any).__psEnsureYt = this.ensurePlayingIfActive.bind(this);
 
     const player = await this.ensurePlayer();
     if (!this.active) return;
@@ -286,14 +325,29 @@ class YouTubeIframeController {
       else player.unMute();
       player.loadVideoById({ videoId, startSeconds: 0 });
       player.setPlaybackRate(this.desiredRate);
-      player.playVideo(); const self=this; setTimeout(function(){if(self.active&&!self.userPaused&&self.player&&self.player.getPlayerState&&self.player.getPlayerState()!==1)try{self.player.playVideo()}catch(e){}},1100);
+      player.playVideo();
+
+      window.setTimeout(() => {
+        if (
+          this.active &&
+          !this.userPaused &&
+          this.player &&
+          this.player.getPlayerState?.() !== 1
+        ) {
+          try {
+            this.player.playVideo();
+          } catch {}
+        }
+      }, 650);
       this.startSyncTicker();
     } catch {
       this.callbacks?.onError(-1);
     }
   }
 
-  public play(): void { this.userPaused = false; (window as any).__psUserPaused = false;
+  public play(): void {
+    this.userPaused = false;
+    (window as any).__psUserPaused = false;
     if (!this.active || !this.player) return;
     try {
       this.player.playVideo();
@@ -301,7 +355,9 @@ class YouTubeIframeController {
     } catch {}
   }
 
-  public pause(): void { this.userPaused = true; (window as any).__psUserPaused = true;
+  public pause(): void {
+    this.userPaused = true;
+    (window as any).__psUserPaused = true;
     if (!this.player) return;
     try {
       this.player.pauseVideo();
@@ -311,6 +367,7 @@ class YouTubeIframeController {
 
   public stop(): void {
     this.active = false;
+    this.currentStatus = 'unstarted';
     this.stopSyncTicker();
     if (!this.player) return;
     try {
@@ -367,10 +424,10 @@ class YouTubeIframeController {
   }
 
   public ensurePlayingIfActive(): void {
-    if (!this.active || !this.player) return;
+    if (!this.active || this.userPaused || !this.player) return;
     try {
       const state = this.player.getPlayerState?.();
-      if (state === 2 || state === 5) {
+      if (state === 2 || state === 5 || state === -1) {
         this.player.playVideo();
       }
     } catch {}
@@ -378,4 +435,18 @@ class YouTubeIframeController {
 }
 
 export const youtubeIframeController = new YouTubeIframeController();
-if(typeof document!=="undefined"&&!(window as any).__psBgResume){(window as any).__psBgResume=true;document.addEventListener("visibilitychange",function(){if(document.hidden&&youtubeIframeController.getStatus()==="playing"){setTimeout(function(){youtubeIframeController.play();},180);}});}
+
+if (typeof window !== 'undefined') {
+  // Pre-warm YouTube IFrame API immediately so first song plays without cold-start delay
+  window.setTimeout(() => youtubeIframeController.warmUp(), 300);
+
+  if (!(window as any).__psBgResume) {
+    (window as any).__psBgResume = true;
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        window.setTimeout(() => youtubeIframeController.ensurePlayingIfActive(), 160);
+        window.setTimeout(() => youtubeIframeController.ensurePlayingIfActive(), 550);
+      }
+    });
+  }
+}
