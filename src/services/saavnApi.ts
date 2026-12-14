@@ -419,7 +419,6 @@ export async function searchYouTubeMusic(query: string): Promise<Track[]> {
 export async function resolveYouTubeAudioStreams(videoId: string): Promise<string[]> {
   if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return [];
 
-  // 1. Call our Cloudflare Pages Edge Function first (bypasses ISP & CORS blocks for mobile Chrome, iOS Safari & APK)
   try {
     const apiBase =
       typeof window !== 'undefined' && window.location.origin.startsWith('http')
@@ -437,7 +436,6 @@ export async function resolveYouTubeAudioStreams(videoId: string): Promise<strin
     }
   } catch {}
 
-  // 2. Client-side fallback mirrors
   const pipedPromises = PIPED_MIRRORS.map(async (mirror): Promise<string[]> => {
     const json = await fetchJsonWithTimeout(`${mirror}/streams/${videoId}`, 3200, true);
     const streams = Array.isArray(json?.audioStreams) ? json.audioStreams : [];
@@ -860,7 +858,6 @@ export async function resolvePlayableStream(
   }
   const preferHigh = quality !== 'saver';
 
-  // 1. Local uploaded audio files
   if (track.isLocal && (track.audioUrlHigh || track.audioUrl || track.audioUrlSaver)) {
     const rawUrl = preferHigh
       ? track.audioUrlHigh || track.audioUrl || track.audioUrlSaver || ''
@@ -879,80 +876,95 @@ export async function resolvePlayableStream(
     }
   }
 
-  // 2. Check cached direct audio or YouTube video ID
-  const cached = resolvedAudioCache.get(track.id);
-  if (cached) {
-    if (cached.audioUrlHigh) {
-      return {
-        playbackMode: 'audio',
-        url: cached.audioUrlHigh,
-        fallbackUrls: cached.fallbackUrls,
-        youtubeVideoId: cached.youtubeVideoId,
-        fallbackVideoIds: cached.fallbackVideoIds,
-        qualityLabel: cached.qualityLabel,
-        audioUrlHigh: cached.audioUrlHigh,
-        audioUrlSaver: cached.audioUrlSaver,
-      };
-    }
-    if (cached.youtubeVideoId) {
-      return {
-        playbackMode: 'youtube_iframe',
-        url: '',
-        youtubeVideoId: cached.youtubeVideoId,
-        fallbackVideoIds: cached.fallbackVideoIds,
-        qualityLabel: 'HQ Stream',
-      };
-    }
+  const directCandidate = preferHigh
+    ? track.audioUrlHigh || track.audioUrl || track.audioUrlSaver || ''
+    : track.audioUrlSaver || track.audioUrl || track.audioUrlHigh || '';
+  const safeDirect = upgradeToHttpsUrl(directCandidate, true);
+  if (safeDirect && !isShortPreviewUrl(safeDirect)) {
+    const fallbacks = (track.fallbackAudioUrls || [])
+      .map((u) => upgradeToHttpsUrl(u, true))
+      .filter((u): u is string => Boolean(u) && u !== safeDirect);
+    return {
+      playbackMode: 'audio',
+      url: safeDirect,
+      fallbackUrls: fallbacks,
+      youtubeVideoId: track.videoId,
+      qualityLabel: track.qualityLabel || '320kbps',
+      audioUrlHigh: upgradeToHttpsUrl(track.audioUrlHigh || safeDirect, true),
+      audioUrlSaver: upgradeToHttpsUrl(track.audioUrlSaver || safeDirect, true),
+    };
   }
 
-  // 3. Find YouTube Video ID (from track or fast YouTube search)
+  const cached = resolvedAudioCache.get(track.id);
+  if (cached?.audioUrlHigh) {
+    return {
+      playbackMode: 'audio',
+      url: cached.audioUrlHigh,
+      fallbackUrls: cached.fallbackUrls,
+      youtubeVideoId: cached.youtubeVideoId,
+      fallbackVideoIds: cached.fallbackVideoIds,
+      qualityLabel: cached.qualityLabel,
+      audioUrlHigh: cached.audioUrlHigh,
+      audioUrlSaver: cached.audioUrlSaver,
+    };
+  }
+
+  const searchTitle = cleanOfficialTitle(track.title) || track.title;
+  const artistName =
+    track.artists[0]?.name && !PLACEHOLDER_ARTIST_NAMES.has(track.artists[0].name.toLowerCase())
+      ? track.artists[0].name
+      : '';
+  const streamQuery = `${searchTitle} ${artistName}`.trim();
+
+  if (streamQuery) {
+    try {
+      const apiBase =
+        typeof window !== 'undefined' && window.location.origin.startsWith('http')
+          ? window.location.origin
+          : 'https://sonicwavemusic-2b6.pages.dev';
+      const data = await fetchJsonWithTimeout(
+        `${apiBase}/api/stream?q=${encodeURIComponent(streamQuery)}`,
+        4500,
+        true
+      );
+      const streamUrls: string[] = Array.isArray(data?.urls)
+        ? data.urls.filter((u: unknown): u is string => typeof u === 'string' && u.startsWith('http'))
+        : [];
+      if (streamUrls.length > 0) {
+        resolvedAudioCache.set(track.id, {
+          playbackMode: 'audio',
+          audioUrlHigh: streamUrls[0],
+          audioUrlSaver: streamUrls[1] || streamUrls[0],
+          fallbackUrls: streamUrls.slice(1),
+          youtubeVideoId: track.videoId,
+          qualityLabel: 'HQ Stream',
+        });
+        return {
+          playbackMode: 'audio',
+          url: streamUrls[0],
+          fallbackUrls: streamUrls.slice(1),
+          youtubeVideoId: track.videoId,
+          qualityLabel: 'HQ Stream',
+          audioUrlHigh: streamUrls[0],
+          audioUrlSaver: streamUrls[1] || streamUrls[0],
+        };
+      }
+    } catch {}
+  }
+
   let primaryVideoId =
     track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId) ? track.videoId : undefined;
   let fallbackVids: string[] = [];
 
   if (!primaryVideoId) {
-    const cleanQ = `${cleanOfficialTitle(track.title) || track.title} ${track.artists[0]?.name || ''}`.trim();
-    const ytList = await searchYouTubeMusic(cleanQ);
+    const ytList = await searchYouTubeMusic(streamQuery || track.title);
     if (ytList.length > 0 && ytList[0].videoId) {
       primaryVideoId = ytList[0].videoId;
       fallbackVids = ytList.slice(1, 5).map((t) => t.videoId!).filter(Boolean);
     }
   }
 
-  // 4. Resolve direct HTML5 <audio> stream via Cloudflare Edge proxy (/api/stream) so mobile Chrome, iOS Safari & APK play in background & lock-screen
   if (primaryVideoId) {
-    const directStreams = await resolveYouTubeAudioStreams(primaryVideoId).catch(() => []);
-    if (directStreams.length > 0) {
-      resolvedAudioCache.set(track.id, {
-        playbackMode: 'audio',
-        audioUrlHigh: directStreams[0],
-        audioUrlSaver: directStreams[directStreams.length - 1] || directStreams[0],
-        fallbackUrls: directStreams.slice(1),
-        youtubeVideoId: primaryVideoId,
-        fallbackVideoIds: fallbackVids,
-        qualityLabel: 'HQ Stream',
-      });
-      return {
-        playbackMode: 'audio',
-        url: directStreams[0],
-        fallbackUrls: directStreams.slice(1),
-        youtubeVideoId: primaryVideoId,
-        fallbackVideoIds: fallbackVids,
-        qualityLabel: 'HQ Stream',
-        audioUrlHigh: directStreams[0],
-        audioUrlSaver: directStreams[directStreams.length - 1] || directStreams[0],
-      };
-    }
-
-    resolvedAudioCache.set(track.id, {
-      playbackMode: 'youtube_iframe',
-      audioUrlHigh: '',
-      audioUrlSaver: '',
-      fallbackUrls: [],
-      youtubeVideoId: primaryVideoId,
-      fallbackVideoIds: fallbackVids,
-      qualityLabel: 'HQ Stream',
-    });
     return {
       playbackMode: 'youtube_iframe',
       url: '',
