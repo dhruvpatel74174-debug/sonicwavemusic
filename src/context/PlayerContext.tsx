@@ -141,6 +141,8 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const { recordRecentlyPlayed, resolvePlayableAudioUrl } = useGuest();
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const prefetchAudioRef = useRef<HTMLAudioElement | null>(null);
+  const prefetchedTrackIdRef = useRef<string | null>(null);
   const fadeRafRef = useRef<number | null>(null);
   const fallbackUrlsRef = useRef<string[]>([]);
   const fallbackIdxRef = useRef<number>(0);
@@ -150,10 +152,11 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const volumeRef = useRef<number>(0.85);
   const isMutedRef = useRef<boolean>(false);
   const isPlayingRef = useRef<boolean>(false);
+  const radioSeedIdRef = useRef<string | null>(null);
 
   // Core 3-tier queue state
   const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
-  const [playNonce, setPlayNonce] = useState(0); // forces reload if user re-selects same track ID
+  const [playNonce, setPlayNonce] = useState(0);
   const [userQueue, setUserQueue] = useState<Track[]>([]);
   const [upNext, setUpNext] = useState<Track[]>([]);
   const [unshuffledUpNext, setUnshuffledUpNext] = useState<Track[]>([]);
@@ -300,7 +303,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     isPlayingRef.current = isPlaying;
   }, [isPlaying]);
 
-  // Cancel any active volume fade-in animation
   const cancelAudioFade = useCallback(() => {
     if (fadeRafRef.current !== null) {
       window.cancelAnimationFrame(fadeRafRef.current);
@@ -308,7 +310,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, []);
 
-  // Smooth 40ms native volume fade-in on play / seeked to prevent speaker pops & ticks
   const fadeInNativeAudio = useCallback(
     (audio: HTMLAudioElement) => {
       cancelAudioFade();
@@ -350,7 +351,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const getTrackUrlForQuality = useCallback(
     async (track: Track, quality: AudioQuality): Promise<ResolvedStreamResult> => {
-      // Prioritize IndexedDB blob for local uploaded MP3s and downloaded offline songs
       const offlineOrLocal = await resolvePlayableAudioUrl(track);
       if (offlineOrLocal && offlineOrLocal.startsWith('blob:')) {
         return {
@@ -369,10 +369,65 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         };
       }
 
-      // Resolve full-length JioSaavn stream OR official YouTube IFrame videoId (never 30s previews)
       return resolvePlayableStream(track, quality);
     },
     [resolvePlayableAudioUrl]
+  );
+
+  // Background pre-fetch of the immediate next song so Next track starts with zero buffering
+  const prefetchUpcomingTrack = useCallback(async () => {
+    const nextCandidate = userQueueRef.current[0] || upNextRef.current[0];
+    if (!nextCandidate || prefetchedTrackIdRef.current === nextCandidate.id) return;
+    prefetchedTrackIdRef.current = nextCandidate.id;
+
+    try {
+      const resolved = await getTrackUrlForQuality(nextCandidate, audioQualityRef.current);
+      if (resolved.playbackMode === 'audio' && resolved.url && prefetchAudioRef.current) {
+        prefetchAudioRef.current.src = resolved.url;
+        prefetchAudioRef.current.preload = 'metadata';
+        prefetchAudioRef.current.load();
+      }
+    } catch {
+      // Best-effort prefetch
+    }
+  }, [getTrackUrlForQuality]);
+
+  // Populate Up Next queue immediately when a single track is played (YouTube Music-style Related Queue)
+  const populateRelatedQueueInBackground = useCallback(
+    async (seedTrack: Track) => {
+      if (!autoPlayRadioRef.current) return;
+      if (radioSeedIdRef.current === seedTrack.id) return;
+      radioSeedIdRef.current = seedTrack.id;
+      setIsFetchingRadio(true);
+      try {
+        const exclude = new Set<string>([
+          seedTrack.id,
+          ...userQueueRef.current.map((t) => t.id),
+          ...upNextRef.current.map((t) => t.id),
+          ...playHistoryRef.current.slice(-20).map((t) => t.id),
+        ]);
+        const related = await fetchRelatedTracks(seedTrack, exclude, 15);
+        if (related.length > 0 && currentTrackRef.current?.id === seedTrack.id) {
+          setUpNext((prev) => {
+            const existingIds = new Set(prev.map((t) => t.id));
+            const uniqueNew = related.filter((t) => !existingIds.has(t.id));
+            const merged = [...prev, ...uniqueNew];
+            setUnshuffledUpNext(merged);
+            return isShuffledRef.current ? fisherYatesShuffle(merged) : merged;
+          });
+          setOriginalContext((prev) => {
+            const existingIds = new Set(prev.map((t) => t.id));
+            return [...prev, ...related.filter((t) => !existingIds.has(t.id))];
+          });
+          void prefetchUpcomingTrack();
+        }
+      } catch {
+        // Silent background radio fetch
+      } finally {
+        setIsFetchingRadio(false);
+      }
+    },
+    [prefetchUpcomingTrack]
   );
 
   const triggerEndlessRadio = useCallback(
@@ -392,7 +447,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           setUpNext(rest);
           setUnshuffledUpNext(rest);
           setOriginalContext([seedTrack, ...related]);
-          showToast(`Auto-Play Radio · Playing tracks like ${seedTrack.artists[0]?.name || seedTrack.title}`);
+          showToast(`Related Radio · Playing tracks like ${seedTrack.artists[0]?.name || seedTrack.title}`);
         } else {
           setIsPlaying(false);
         }
@@ -410,7 +465,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const audio = audioRef.current;
       const cur = currentTrackRef.current;
 
-      // Handle Sleep Timer "End of Track"
       if (fromEndedEvent && sleepTimerModeRef.current === 'end_of_track') {
         setSleepTimerMode('off');
         setSleepTimerSecondsLeft(null);
@@ -421,7 +475,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
-      // Handle Repeat One on natural track end (both HTML5 Audio and YouTube IFrame)
       if (fromEndedEvent && repeatModeRef.current === 'one') {
         if (activeEngineRef.current === 'youtube_iframe') {
           youtubeIframeController.seekTo(0);
@@ -448,7 +501,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
-      // 2. Check remaining "Next Up" tracks
+      // 2. Check remaining "Next Up" / Related tracks
       const remaining = upNextRef.current;
       if (remaining.length > 0) {
         const [nextAuto, ...restAuto] = remaining;
@@ -457,6 +510,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setUnshuffledUpNext((prev) => prev.filter((t) => t.id !== nextAuto.id));
         setCurrentTrack(nextAuto);
         setPlayNonce((n) => n + 1);
+        if (restAuto.length <= 2 && autoPlayRadioRef.current) {
+          void populateRelatedQueueInBackground(nextAuto);
+        }
         return;
       }
 
@@ -481,10 +537,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       setIsPlaying(false);
     },
-    [showToast, triggerEndlessRadio]
+    [populateRelatedQueueInBackground, showToast, triggerEndlessRadio]
   );
 
-  // Initialize singleton HTML5 Audio element for direct native hardware audio output (zero Web Audio resampling!)
+  // Initialize singleton HTML5 Audio element + background prefetcher
   useEffect(() => {
     const audio = new Audio();
     audio.preload = 'auto';
@@ -492,15 +548,22 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     audio.volume = Math.min(1, Math.max(0, volumeRef.current));
     audioRef.current = audio;
 
+    const prefetcher = new Audio();
+    prefetcher.preload = 'metadata';
+    prefetcher.muted = true;
+    prefetchAudioRef.current = prefetcher;
+
     const handleTimeUpdate = () => {
       const t = audio.currentTime || 0;
       currentTimeRef.current = t;
-      // Avoid unnecessary progress state updates while screen is locked / backgrounded
       if (typeof document === 'undefined' || !document.hidden) {
         setCurrentTime(t);
       }
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
         syncMediaSessionPosition(t, audio.duration);
+        if (t > 4) {
+          void prefetchUpcomingTrack();
+        }
       }
     };
     const handleDurationChange = () => {
@@ -516,7 +579,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setIsLoadingAudio(false);
       setAudioError(null);
       audio.playbackRate = playbackSpeedRef.current;
-      // Strictly stop any YouTube keep-alive whenever native HTML5 audio plays
       backgroundAudioKeepAlive.stop();
       fadeInNativeAudio(audio);
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
@@ -539,7 +601,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const handleCanPlay = () => setIsLoadingAudio(false);
     const handleError = () => {
       if (activeEngineRef.current !== 'audio') return;
-      // Seamless automatic mirror failover on 403 / expired stream URL
       const backups = fallbackUrlsRef.current;
       if (fallbackIdxRef.current < backups.length) {
         const nextUrl = backups[fallbackIdxRef.current];
@@ -554,7 +615,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       }
 
-      // Promote transparently to official YouTube IFrame Player API if a verified videoId backup exists
       const ytBackups = ytFallbackVideoIdsRef.current;
       if (ytFallbackIdxRef.current < ytBackups.length) {
         const nextVid = ytBackups[ytFallbackIdxRef.current];
@@ -604,6 +664,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       cancelAudioFade();
       audio.pause();
       audio.src = '';
+      if (prefetchAudioRef.current) {
+        prefetchAudioRef.current.src = '';
+      }
       audio.removeEventListener('timeupdate', handleTimeUpdate);
       audio.removeEventListener('durationchange', handleDurationChange);
       audio.removeEventListener('loadedmetadata', handleDurationChange);
@@ -615,7 +678,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       audio.removeEventListener('error', handleError);
       audio.removeEventListener('ended', handleEnded);
     };
-  }, [advanceToNextTrack, cancelAudioFade, fadeInNativeAudio, syncMediaSessionPosition]);
+  }, [advanceToNextTrack, cancelAudioFade, fadeInNativeAudio, prefetchUpcomingTrack, syncMediaSessionPosition]);
 
   // Wire official YouTube IFrame Player API callbacks seamlessly into PlayerContext
   useEffect(() => {
@@ -637,7 +700,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           setIsPlaying(true);
           setIsLoadingAudio(false);
           setAudioError(null);
-          // Only run silent keep-alive when tab is hidden during YouTube IFrame playback
           if (typeof document !== 'undefined' && document.hidden) {
             backgroundAudioKeepAlive.start();
           } else {
@@ -690,7 +752,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setAudioError('Full official stream unavailable for this track yet');
       },
     });
-  }, [advanceToNextTrack]);
+  }, [advanceToNextTrack, syncMediaSessionPosition]);
 
   // Load and play whenever currentTrack or playNonce changes
   useEffect(() => {
@@ -706,7 +768,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setCurrentTime(0);
     setDuration(currentTrack.duration || 0);
 
-    // Pause both engines cleanly before switching tracks
     cancelAudioFade();
     audio.pause();
     youtubeIframeController.stop();
@@ -769,7 +830,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setAudioError(message);
         showToast(message);
 
-        // Cleanly skip to the next valid track in queue if upcoming tracks exist (capped at 3 consecutive skips)
         const hasUpcoming =
           userQueueRef.current.length > 0 || upNextRef.current.length > 0;
         if (hasUpcoming && consecutiveSkipCountRef.current < 3) {
@@ -785,18 +845,15 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
-      // HTML5 Audio playback (JioSaavn 320kbps/160kbps, local MP3, or offline IndexedDB blob)
       activeEngineRef.current = 'audio';
       fallbackUrlsRef.current = (resolved.fallbackUrls || []).filter((u) => Boolean(u) && u !== src);
       fallbackIdxRef.current = 0;
-      // Keep verified YouTube videoIds as zero-CORS failover backup if direct audio URL errors
       ytFallbackVideoIdsRef.current = [
         ...(resolved.youtubeVideoId ? [resolved.youtubeVideoId] : []),
         ...(resolved.fallbackVideoIds || []),
       ];
       ytFallbackIdxRef.current = 0;
 
-      // Cache resolved URLs & upgraded quality label onto the active track without re-triggering load
       const hydratedTrack: Track =
         currentTrack.needsResolve || !currentTrack.audioUrl
           ? {
@@ -815,7 +872,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setCurrentTrack((prev) => (prev && prev.id === hydratedTrack.id ? hydratedTrack : prev));
       }
 
-      // Direct native hardware audio playback (zero Web Audio resampling glitches)
       backgroundAudioKeepAlive.stop();
       audio.src = src;
       audio.playbackRate = playbackSpeedRef.current;
@@ -852,7 +908,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, [currentTrack?.id, playNonce]);
 
-  // Keep volume & mute synced across BOTH HTML5 Audio and YouTube IFrame Player
   useEffect(() => {
     cancelAudioFade();
     if (audioRef.current) {
@@ -861,7 +916,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     youtubeIframeController.setVolume(volume, isMuted);
   }, [volume, isMuted, cancelAudioFade]);
 
-  // Sleep timer countdown ticker
   useEffect(() => {
     if (sleepTimerMode === 'off' || sleepTimerMode === 'end_of_track') {
       return;
@@ -887,40 +941,50 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return () => window.clearInterval(interval);
   }, [sleepTimerMode, showToast]);
 
-  const playTrack = useCallback((track: Track, list?: Track[]) => {
-    // If clicking the exact currently active track, toggle play/pause across active engine
-    if (currentTrackRef.current?.id === track.id) {
-      if (activeEngineRef.current === 'youtube_iframe') {
-        if (isPlayingRef.current) youtubeIframeController.pause();
-        else youtubeIframeController.play();
-        return;
-      }
-      if (audioRef.current?.src) {
-        if (audioRef.current.paused) {
-          void audioRef.current.play().catch(() => {});
-        } else {
-          audioRef.current.pause();
+  const playTrack = useCallback(
+    (track: Track, list?: Track[]) => {
+      if (currentTrackRef.current?.id === track.id) {
+        if (activeEngineRef.current === 'youtube_iframe') {
+          if (isPlayingRef.current) youtubeIframeController.pause();
+          else youtubeIframeController.play();
+          return;
         }
-        return;
+        if (audioRef.current?.src) {
+          if (audioRef.current.paused) {
+            void audioRef.current.play().catch(() => {});
+          } else {
+            audioRef.current.pause();
+          }
+          return;
+        }
       }
-    }
 
-    const sourceList = (list && list.length > 0 ? list : [track]).filter((t) =>
-      isTrackPlayable(t)
-    );
-    const idx = sourceList.findIndex((t) => t.id === track.id);
-    const afterTracks = idx >= 0 ? sourceList.slice(idx + 1) : sourceList.filter((t) => t.id !== track.id);
+      const sourceList = (list && list.length > 0 ? list : [track]).filter((t) =>
+        isTrackPlayable(t)
+      );
+      const idx = sourceList.findIndex((t) => t.id === track.id);
+      const afterTracks =
+        idx >= 0 ? sourceList.slice(idx + 1) : sourceList.filter((t) => t.id !== track.id);
 
-    if (currentTrackRef.current) {
-      setPlayHistory((prev) => [...prev.slice(-49), currentTrackRef.current!]);
-    }
+      if (currentTrackRef.current) {
+        setPlayHistory((prev) => [...prev.slice(-49), currentTrackRef.current!]);
+      }
 
-    setOriginalContext(sourceList);
-    (window as any).__psTrackDur=Number(track.duration||0);setCurrentTrack(track);
-    setPlayNonce((n) => n + 1);
-    setUnshuffledUpNext(afterTracks);
-    setUpNext(isShuffledRef.current ? fisherYatesShuffle(afterTracks) : afterTracks);
-  }, []);
+      radioSeedIdRef.current = null;
+      setOriginalContext(sourceList);
+      (window as any).__psTrackDur = Number(track.duration || 0);
+      setCurrentTrack(track);
+      setPlayNonce((n) => n + 1);
+      setUnshuffledUpNext(afterTracks);
+      setUpNext(isShuffledRef.current ? fisherYatesShuffle(afterTracks) : afterTracks);
+
+      // Automatically build Related / Up Next queue whenever a single song is played
+      if (afterTracks.length === 0 && autoPlayRadioRef.current) {
+        void populateRelatedQueueInBackground(track);
+      }
+    },
+    [populateRelatedQueueInBackground]
+  );
 
   const playTrackList = useCallback((tracks: Track[], startIndex = 0, shuffleStart = false) => {
     const playable = tracks.filter((t) => isTrackPlayable(t));
@@ -930,6 +994,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setPlayHistory((prev) => [...prev.slice(-49), currentTrackRef.current!]);
     }
 
+    radioSeedIdRef.current = null;
     setOriginalContext(playable);
 
     if (shuffleStart) {
@@ -1048,10 +1113,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setIsMuted((prev) => !prev);
   }, []);
 
-  /**
-   * Smart Shuffle (Instant O(n) Fisher-Yates): shuffles ONLY the remaining "Next Up" tracks
-   * while keeping the currently playing song pinned at the top and preserving user-pinned "Next in Queue".
-   */
   const toggleShuffle = useCallback(() => {
     const nextShuffle = !isShuffledRef.current;
     setIsShuffled(nextShuffle);
@@ -1082,9 +1143,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
   }, [showToast]);
 
-  /**
-   * Inserts track right after the currently playing song (front of "Next in Queue").
-   */
   const playNextTrack = useCallback(
     (track: Track) => {
       if (!currentTrackRef.current) {
@@ -1097,9 +1155,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [playTrack, showToast]
   );
 
-  /**
-   * Appends track to the end of "Next in Queue".
-   */
   const addToQueue = useCallback(
     (track: Track) => {
       if (!currentTrackRef.current) {
@@ -1263,10 +1318,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setAudioQualityState(quality);
       showToast(
         quality === 'hires'
-          ? '4K / Hi-Res Studio Audio (Direct Hardware Output) active'
+          ? '320 kbps Studio Audio (Direct Hardware Output) active'
           : quality === 'high'
-          ? 'Audio quality: 320 kbps (Direct Hardware Output)'
-          : 'Audio quality: 160 kbps (Data Saver)'
+          ? 'Fast-Start HQ Stream (160 kbps · Zero Buffering) active'
+          : 'Data Saver Stream active'
       );
 
       const audio = audioRef.current;
@@ -1275,9 +1330,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const wasPlaying = !audio.paused;
         const resumeAt = audio.currentTime || 0;
         const nextUrl =
-          quality === 'saver'
-            ? track.audioUrlSaver || track.audioUrl
-            : track.audioUrlHigh || track.audioUrl;
+          quality === 'hires'
+            ? track.audioUrlHigh || track.audioUrl
+            : track.audioUrlSaver || track.audioUrl;
 
         if (nextUrl && nextUrl !== audio.src) {
           audio.src = nextUrl;
@@ -1339,7 +1394,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setEqBands((prev) => prev.map((val, idx) => (idx === bandIndex ? gainDb : val)));
   }, []);
 
-  // Spacebar play/pause shortcut
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -1353,7 +1407,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [togglePlayPause]);
 
-  // Sync Web Media Session playbackState & keep-alive strictly for hidden-tab YouTube IFrame only
   useEffect(() => {
     if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
       try {
@@ -1374,7 +1427,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [currentTrack, isPlaying]);
 
-  // Register full Web Media Session API hardware/lock-screen/notification action handlers
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
@@ -1462,7 +1514,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, [playNext, playPrevious, seekTo]);
 
-  // Mobile background playback resilience: keep-alive ONLY when YouTube IFrame is active on hidden tab
   useEffect(() => {
     if (typeof document === 'undefined') return;
     let resumeCheckTimer: number | null = null;
@@ -1476,7 +1527,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (document.hidden) {
         if (isPlayingRef.current && activeEngineRef.current === 'youtube_iframe') {
           backgroundAudioKeepAlive.start();
-          // Some mobile browsers auto-pause cross-origin iframes ~150ms after screen lock
           if (resumeCheckTimer !== null) window.clearTimeout(resumeCheckTimer);
           resumeCheckTimer = window.setTimeout(() => {
             if (isPlayingRef.current && activeEngineRef.current === 'youtube_iframe') {
@@ -1484,11 +1534,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
           }, 200);
         } else {
-          // Native HTML5 <audio> owns its own hardware background session — keep silent keep-alive stopped
           backgroundAudioKeepAlive.stop();
         }
       } else {
-        // Foreground tab: stop silent keep-alive immediately & resync UI seekbar cleanly
         backgroundAudioKeepAlive.stop();
 
         const liveTime =
@@ -1527,7 +1575,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, [syncMediaSessionPosition]);
 
-  // Memoize core player context value so per-second progress updates NEVER re-render app views/lists
   const playerContextValue = useMemo<PlayerContextValue>(
     () => ({
       currentTrack,
