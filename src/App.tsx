@@ -35,13 +35,22 @@ import { UploadMp3View } from './views/UploadMp3View';
 
 const SonicWaveShell: React.FC = () => {
   const { guest, isHydratingGuest } = useGuest();
-  const { currentTrack, isNowPlayingOpen, setIsNowPlayingOpen, isQueueDrawerOpen, setIsQueueDrawerOpen, isEqualizerOpen, setIsEqualizerOpen } = usePlayer();
+  const {
+    currentTrack,
+    isNowPlayingOpen,
+    setIsNowPlayingOpen,
+    isQueueDrawerOpen,
+    setIsQueueDrawerOpen,
+    isEqualizerOpen,
+    setIsEqualizerOpen,
+  } = usePlayer();
 
   const [navState, setNavState] = useState<{ stack: AppView[]; index: number }>({
     stack: [{ type: 'home' }],
     index: 0,
   });
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [hasVisitedSearch, setHasVisitedSearch] = useState<boolean>(false);
 
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createInitialTrack, setCreateInitialTrack] = useState<Track | null>(null);
@@ -54,7 +63,6 @@ const SonicWaveShell: React.FC = () => {
   const mainScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    // disabled
     const unsub = securityMonitor.subscribe(setShieldState);
     return () => {
       unsub();
@@ -62,6 +70,12 @@ const SonicWaveShell: React.FC = () => {
   }, []);
 
   const currentView = navState.stack[navState.index] || { type: 'home' };
+
+  useEffect(() => {
+    if (currentView.type === 'search' && !hasVisitedSearch) {
+      setHasVisitedSearch(true);
+    }
+  }, [currentView.type, hasVisitedSearch]);
 
   const navigate = useCallback((view: AppView) => {
     setNavState((prev) => {
@@ -77,20 +91,67 @@ const SonicWaveShell: React.FC = () => {
     });
   }, []);
 
-  // Scroll main view back to top on view change
   useEffect(() => {
     if (mainScrollRef.current) {
       mainScrollRef.current.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, [navState.index, navState.stack]);
 
-  // Reset navigation cleanly if Guest ID switches
   useEffect(() => {
     setNavState({ stack: [{ type: 'home' }], index: 0 });
     setSearchQuery('');
   }, [guest?.guestId]);
 
-  const canGoBack = navState.index > 0; useEffect(function(){if(isQueueDrawerOpen||isNowPlayingOpen||isEqualizerOpen||createModalOpen||addToPlaylistTrack||securityModalOpen||navState.index>0)try{window.history.pushState({ps:Date.now()},'');window.history.pushState({ps:Date.now()+1},'')}catch(e){}},[isQueueDrawerOpen,isNowPlayingOpen,isEqualizerOpen,createModalOpen,addToPlaylistTrack,securityModalOpen,navState.index]); useEffect(function(){function fn(){if(isQueueDrawerOpen)return setIsQueueDrawerOpen(false);if(isEqualizerOpen)return setIsEqualizerOpen(false);if(createModalOpen)return setCreateModalOpen(false);if(addToPlaylistTrack)return setAddToPlaylistTrack(null);if(securityModalOpen)return setSecurityModalOpen(false);if(isNowPlayingOpen)return setIsNowPlayingOpen(false);setNavState(function(p){return p.index>0?{stack:p.stack,index:p.index-1}:p})}window.addEventListener('popstate',fn);return function(){window.removeEventListener('popstate',fn)}},[isQueueDrawerOpen,isNowPlayingOpen,isEqualizerOpen,createModalOpen,addToPlaylistTrack,securityModalOpen]);
+  const canGoBack = navState.index > 0;
+
+  useEffect(() => {
+    if (
+      isQueueDrawerOpen ||
+      isNowPlayingOpen ||
+      isEqualizerOpen ||
+      createModalOpen ||
+      addToPlaylistTrack ||
+      securityModalOpen ||
+      navState.index > 0
+    ) {
+      try {
+        window.history.pushState({ ps: Date.now() }, '');
+      } catch {}
+    }
+  }, [
+    isQueueDrawerOpen,
+    isNowPlayingOpen,
+    isEqualizerOpen,
+    createModalOpen,
+    addToPlaylistTrack,
+    securityModalOpen,
+    navState.index,
+  ]);
+
+  useEffect(() => {
+    function handlePopState() {
+      if (isQueueDrawerOpen) return setIsQueueDrawerOpen(false);
+      if (isEqualizerOpen) return setIsEqualizerOpen(false);
+      if (createModalOpen) return setCreateModalOpen(false);
+      if (addToPlaylistTrack) return setAddToPlaylistTrack(null);
+      if (securityModalOpen) return setSecurityModalOpen(false);
+      if (isNowPlayingOpen) return setIsNowPlayingOpen(false);
+      setNavState((p) => (p.index > 0 ? { stack: p.stack, index: p.index - 1 } : p));
+    }
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [
+    isQueueDrawerOpen,
+    isNowPlayingOpen,
+    isEqualizerOpen,
+    createModalOpen,
+    addToPlaylistTrack,
+    securityModalOpen,
+    setIsQueueDrawerOpen,
+    setIsEqualizerOpen,
+    setIsNowPlayingOpen,
+  ]);
+
   const canGoForward = navState.index < navState.stack.length - 1;
 
   const goBack = useCallback(() => {
@@ -146,6 +207,16 @@ const SonicWaveShell: React.FC = () => {
     [navigate]
   );
 
+  const handleOpenLiked = useCallback(() => navigate({ type: 'liked' }), [navigate]);
+  const handleOpenDownloads = useCallback(
+    () => navigate({ type: 'library', tab: 'downloads' }),
+    [navigate]
+  );
+  const handleOpenPlaylist = useCallback(
+    (playlistId: string) => navigate({ type: 'playlist', playlistId }),
+    [navigate]
+  );
+
   if (isHydratingGuest) {
     return (
       <div className="min-h-screen w-full bg-[#000000] text-white flex items-center justify-center">
@@ -166,7 +237,6 @@ const SonicWaveShell: React.FC = () => {
 
   return (
     <div className="h-screen w-screen bg-[#000000] text-white flex flex-col overflow-hidden">
-      {/* Main Horizontal Workspace: Fixed Sidebar + Scrollable Canvas */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <Sidebar
           currentView={currentView}
@@ -200,30 +270,31 @@ const SonicWaveShell: React.FC = () => {
             onOpenSecuritySettings={() => setSecurityModalOpen(true)}
           />
 
-          <main
-            key={`${currentView.type}-${navState.index}`}
-            className="animate-view-enter"
-          >
-            {currentView.type === 'home' && (
+          <main>
+            {/* Keep HomeView mounted so returning from Search/Artist is 0ms instant like an offline app */}
+            <div style={{ display: currentView.type === 'home' ? 'block' : 'none' }}>
               <HomeView
                 onSelectArtist={handleSelectArtist}
                 onSelectAlbum={handleSelectAlbum}
                 onOpenCategory={handleOpenCategory}
-                onOpenLiked={() => navigate({ type: 'liked' })}
-                onOpenDownloads={() => navigate({ type: 'library', tab: 'downloads' })}
-                onOpenPlaylist={(playlistId) => navigate({ type: 'playlist', playlistId })}
+                onOpenLiked={handleOpenLiked}
+                onOpenDownloads={handleOpenDownloads}
+                onOpenPlaylist={handleOpenPlaylist}
               />
-            )}
+            </div>
 
-            {currentView.type === 'search' && (
-              <SearchView
-                query={searchQuery}
-                onQueryChange={setSearchQuery}
-                onSelectArtist={handleSelectArtist}
-                onSelectAlbum={handleSelectAlbum}
-                onOpenCategory={handleOpenCategory}
-                onRequestAddToPlaylist={setAddToPlaylistTrack}
-              />
+            {/* Keep SearchView mounted after first visit so typing & switching tabs has zero lag */}
+            {(hasVisitedSearch || currentView.type === 'search') && (
+              <div style={{ display: currentView.type === 'search' ? 'block' : 'none' }}>
+                <SearchView
+                  query={searchQuery}
+                  onQueryChange={setSearchQuery}
+                  onSelectArtist={handleSelectArtist}
+                  onSelectAlbum={handleSelectAlbum}
+                  onOpenCategory={handleOpenCategory}
+                  onRequestAddToPlaylist={setAddToPlaylistTrack}
+                />
+              </div>
             )}
 
             {currentView.type === 'category' && (
@@ -266,8 +337,8 @@ const SonicWaveShell: React.FC = () => {
               <LibraryView
                 initialTab={currentView.tab}
                 onSelectArtist={handleSelectArtist}
-                onOpenLiked={() => navigate({ type: 'liked' })}
-                onOpenPlaylist={(playlistId) => navigate({ type: 'playlist', playlistId })}
+                onOpenLiked={handleOpenLiked}
+                onOpenPlaylist={handleOpenPlaylist}
                 onOpenCreatePlaylist={() => {
                   setCreateInitialTrack(null);
                   setCreateModalOpen(true);
@@ -318,7 +389,6 @@ const SonicWaveShell: React.FC = () => {
         </div>
       </div>
 
-      {/* Persistent Desktop Player Bar + Mobile Mini-Player & Bottom Nav */}
       <PlayerBar
         currentView={currentView}
         onNavigate={navigate}
@@ -326,26 +396,20 @@ const SonicWaveShell: React.FC = () => {
         onRequestAddToPlaylist={setAddToPlaylistTrack}
       />
 
-      {/* Full-Screen Now Playing & Lyrics Overlay */}
       <NowPlayingOverlay
         onSelectArtist={handleSelectArtist}
         onRequestAddToPlaylist={setAddToPlaylistTrack}
       />
 
-      {/* 3-Section Queue Drawer (Now Playing / Next in Queue / Next Up) */}
       <QueueDrawer onSelectArtist={handleSelectArtist} />
 
-      {/* 5-Band Web Audio Equalizer Modal */}
       <EqualizerModal />
 
-      {/* Toast Notifications & Offline Indicator */}
       <ToastBanner />
       <OfflineIndicator />
 
-      {/* Onboarding / Preferences Language Modal */}
       <LanguageModal />
 
-      {/* Playlist Creation & Add Track Modals */}
       <CreatePlaylistModal
         open={createModalOpen}
         onClose={() => {
@@ -365,14 +429,12 @@ const SonicWaveShell: React.FC = () => {
         }}
       />
 
-      {/* Security Settings & Encrypted Audit Log Modal */}
       <SecuritySettingsModal
         open={securityModalOpen}
         onClose={() => setSecurityModalOpen(false)}
         shieldState={shieldState}
       />
 
-      {/* Real-Time Intrusion / Tampering Lock Screen */}
       {shieldState.locked && <SecurityShieldOverlay incident={shieldState.activeIncident} />}
     </div>
   );
