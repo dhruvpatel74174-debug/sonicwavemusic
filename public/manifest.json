@@ -1,0 +1,14 @@
+{
+  "background_color": "#09090b",
+  "dir": "ltr",
+  "display": "standalone",
+  "name": "SonicWave",
+  "orientation": "any",
+  "scope": "/",
+  "short_name": "SonicWave",
+  "start_url": "/",
+  "theme_color": "#1db954",
+  "description": "Stream music online",
+  "id": "com.sonicwave.music",
+  "lang": "en"
+}

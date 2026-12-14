@@ -1,0 +1,381 @@
+export type YtPlayerStatus = 'unstarted' | 'ended' | 'playing' | 'paused' | 'buffering' | 'cued';
+
+export interface YtControllerCallbacks {
+  onTimeUpdate: (currentTime: number, duration: number) => void;
+  onStatusChange: (status: YtPlayerStatus) => void;
+  onError: (code: number) => void;
+}
+
+interface YTPlayerInstance {
+  loadVideoById: (options: { videoId: string; startSeconds?: number } | string) => void;
+  playVideo: () => void;
+  pauseVideo: () => void;
+  stopVideo: () => void;
+  seekTo: (seconds: number, allowSeekAhead?: boolean) => void;
+  setVolume: (volume: number) => void;
+  mute: () => void;
+  unMute: () => void;
+  setPlaybackRate: (rate: number) => void;
+  getCurrentTime: () => number;
+  getDuration: () => number;
+  getPlayerState: () => number;
+  destroy: () => void;
+}
+
+interface YTGlobal {
+  Player: new (
+    elementId: string | HTMLElement,
+    options: {
+      height?: string | number;
+      width?: string | number;
+      videoId?: string;
+      host?: string;
+      playerVars?: Record<string, string | number>;
+      events?: {
+        onReady?: (event: { target: YTPlayerInstance }) => void;
+        onStateChange?: (event: { data: number; target: YTPlayerInstance }) => void;
+        onError?: (event: { data: number; target: YTPlayerInstance }) => void;
+      };
+    }
+  ) => YTPlayerInstance;
+  PlayerState: {
+    UNSTARTED: -1;
+    ENDED: 0;
+    PLAYING: 1;
+    PAUSED: 2;
+    BUFFERING: 3;
+    CUED: 5;
+  };
+}
+
+declare global {
+  interface Window {
+    YT?: YTGlobal;
+    onYouTubeIframeAPIReady?: () => void;
+  }
+}
+
+const YT_API_SCRIPT_SRC = 'https://www.youtube.com/iframe_api';
+const CONTAINER_ID = 'sonicwave-yt-audio-host';
+
+let apiLoadPromise: Promise<YTGlobal> | null = null;
+
+function loadYouTubeIframeApi(): Promise<YTGlobal> {
+  if (typeof window === 'undefined') {
+    return Promise.reject(new Error('Window unavailable'));
+  }
+  if (window.YT && typeof window.YT.Player === 'function') {
+    return Promise.resolve(window.YT);
+  }
+  if (apiLoadPromise) return apiLoadPromise;
+
+  apiLoadPromise = new Promise<YTGlobal>((resolve, reject) => {
+    const timeout = window.setTimeout(() => {
+      apiLoadPromise = null;
+      reject(new Error('YouTube IFrame API load timeout'));
+    }, 12000);
+
+    const prevReady = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      window.clearTimeout(timeout);
+      try {
+        prevReady?.();
+      } catch {}
+      if (window.YT && typeof window.YT.Player === 'function') {
+        resolve(window.YT);
+      } else {
+        apiLoadPromise = null;
+        reject(new Error('YouTube IFrame API did not initialize'));
+      }
+    };
+
+    const existing = document.querySelector(`script[src="${YT_API_SCRIPT_SRC}"]`);
+    if (!existing) {
+      const script = document.createElement('script');
+      script.src = YT_API_SCRIPT_SRC;
+      script.async = true;
+      script.onerror = () => {
+        window.clearTimeout(timeout);
+        apiLoadPromise = null;
+        reject(new Error('Failed to load YouTube IFrame API script'));
+      };
+      document.head.appendChild(script);
+    }
+  });
+
+  return apiLoadPromise;
+}
+
+function ensureHiddenMountElement(): HTMLElement {
+  let host = document.getElementById(CONTAINER_ID);
+  if (!host) {
+    host = document.createElement('div');
+    host.id = CONTAINER_ID;
+    host.setAttribute('aria-hidden', 'true');
+    host.style.position = 'fixed';
+    host.style.left = '-9999px';
+    host.style.bottom = '0px';
+    host.style.width = '200px';
+    host.style.height = '200px';
+    host.style.opacity = '0.001';
+    host.style.pointerEvents = 'none';
+    host.style.overflow = 'hidden';
+    host.style.zIndex = '-1';
+    const target = document.createElement('div');
+    target.id = `${CONTAINER_ID}-player`;
+    host.appendChild(target);
+    document.body.appendChild(host);
+  }
+  const inner = document.getElementById(`${CONTAINER_ID}-player`);
+  if (inner) return inner;
+  const fresh = document.createElement('div');
+  fresh.id = `${CONTAINER_ID}-player`;
+  host.appendChild(fresh);
+  return fresh;
+}
+
+class YouTubeIframeController {
+  private player: YTPlayerInstance | null = null;
+  private readyPromise: Promise<YTPlayerInstance> | null = null;
+  private callbacks: YtControllerCallbacks | null = null;
+  private syncTimer: number | null = null;
+  private active = false; private __psDurCap = 0; private userPaused = false;
+  private desiredVolume = 85;
+  private desiredMuted = false;
+  private desiredRate = 1;
+
+  public setCallbacks(callbacks: YtControllerCallbacks): void {
+    this.callbacks = callbacks;
+  }
+
+  private mapState(state: number): YtPlayerStatus {
+    switch (state) {
+      case 0: return 'ended';
+      case 1: return 'playing';
+      case 2: return 'paused';
+      case 3: return 'buffering';
+      case 5: return 'cued';
+      default: return 'unstarted';
+    }
+  }
+
+  private startSyncTicker(): void { const w=window as any; this.__psDurCap=Number(w.__psTrackDur||0);
+    this.stopSyncTicker();
+    this.syncTimer = window.setInterval(() => {
+      if (!this.active || !this.player || !this.callbacks) return;
+      
+      try {
+        const currentTime = Number(this.player.getCurrentTime?.() || 0);
+        const duration = Number(this.player.getDuration?.() || 0);
+        if (Number.isFinite(currentTime) && Number.isFinite(duration)) {
+          this.callbacks.onTimeUpdate(Math.max(0, currentTime), Math.max(0, duration));
+        }
+      } catch {}
+    }, 400);
+  }
+
+  private stopSyncTicker(): void {
+    if (this.syncTimer !== null) {
+      window.clearInterval(this.syncTimer);
+      this.syncTimer = null;
+    }
+  }
+
+  private async ensurePlayer(): Promise<YTPlayerInstance> {
+    if (this.player) return this.player;
+    if (this.readyPromise) return this.readyPromise;
+
+    this.readyPromise = (async () => {
+      const YT = await loadYouTubeIframeApi();
+      const mountEl = ensureHiddenMountElement();
+
+      return new Promise<YTPlayerInstance>((resolve, reject) => {
+        const timeout = window.setTimeout(() => {
+          this.readyPromise = null;
+          reject(new Error('YouTube player ready timeout'));
+        }, 12000);
+
+        const isLocalhost =
+          typeof window !== 'undefined' &&
+          (window.location.hostname === 'localhost' || window.location.protocol === 'capacitor:');
+
+        const playerVars: Record<string, string | number> = {
+          autoplay: 1,
+          controls: 0,
+          disablekb: 1,
+          enablejsapi: 1,
+          fs: 0,
+          iv_load_policy: 3,
+          modestbranding: 1,
+          playsinline: 1,
+          rel: 0,
+        };
+
+        if (!isLocalhost && typeof window !== 'undefined') {
+          playerVars.origin = window.location.origin;
+        }
+
+        const instance = new YT.Player(mountEl, {
+          height: 200,
+          width: 200,
+          host: 'https://www.youtube-nocookie.com',
+          playerVars,
+          events: {
+            onReady: (ev) => {
+              window.clearTimeout(timeout);
+              this.player = ev.target;
+              try {
+                ev.target.setVolume(this.desiredVolume);
+                if (this.desiredMuted) ev.target.mute();
+                else ev.target.unMute();
+              } catch {}
+              resolve(ev.target);
+            },
+            onStateChange: (ev) => {
+              if (!this.active) return;
+              const status = this.mapState(ev.data);
+              if (status === 'playing') {
+                this.startSyncTicker();
+                try {
+                  ev.target.setPlaybackRate(this.desiredRate);
+                  const d = Number(ev.target.getDuration?.() || 0);
+                  const t = Number(ev.target.getCurrentTime?.() || 0);
+                  if (Number.isFinite(d) && d > 0) {
+                    this.callbacks?.onTimeUpdate(Math.max(0, t), d);
+                  }
+                } catch {}
+              } else if (status === 'paused' || status === 'ended') {
+                this.stopSyncTicker();
+              }
+              this.callbacks?.onStatusChange(status);
+            },
+            onError: (ev) => {
+              if (!this.active) return;
+              this.stopSyncTicker();
+              this.callbacks?.onError(ev.data);
+            },
+          },
+        });
+
+        this.player = instance;
+      });
+    })();
+
+    return this.readyPromise;
+  }
+
+  public async loadAndPlay(
+    videoId: string,
+    options: { volume: number; muted: boolean; playbackRate: number }
+  ): Promise<void> {
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+      throw new Error('Invalid YouTube video ID');
+    }
+
+    this.desiredVolume = Math.round(Math.min(1, Math.max(0, options.volume)) * 100);
+    this.desiredMuted = options.muted;
+    this.desiredRate = options.playbackRate;
+    this.active = true; this.userPaused = false; (window as any).__psUserPaused = false; (window as any).__psEnsureYt = this.ensurePlayingIfActive.bind(this);
+
+    const player = await this.ensurePlayer();
+    if (!this.active) return;
+
+    try {
+      player.setVolume(this.desiredVolume);
+      if (this.desiredMuted) player.mute();
+      else player.unMute();
+      player.loadVideoById({ videoId, startSeconds: 0 });
+      player.setPlaybackRate(this.desiredRate);
+      player.playVideo(); const self=this; setTimeout(function(){if(self.active&&!self.userPaused&&self.player&&self.player.getPlayerState&&self.player.getPlayerState()!==1)try{self.player.playVideo()}catch(e){}},1100);
+      this.startSyncTicker();
+    } catch {
+      this.callbacks?.onError(-1);
+    }
+  }
+
+  public play(): void { this.userPaused = false; (window as any).__psUserPaused = false;
+    if (!this.active || !this.player) return;
+    try {
+      this.player.playVideo();
+      this.startSyncTicker();
+    } catch {}
+  }
+
+  public pause(): void { this.userPaused = true; (window as any).__psUserPaused = true;
+    if (!this.player) return;
+    try {
+      this.player.pauseVideo();
+      this.stopSyncTicker();
+    } catch {}
+  }
+
+  public stop(): void {
+    this.active = false;
+    this.stopSyncTicker();
+    if (!this.player) return;
+    try {
+      this.player.stopVideo();
+    } catch {}
+  }
+
+  public seekTo(seconds: number): void {
+    if (!this.active || !this.player || !Number.isFinite(seconds)) return;
+    try {
+      this.player.seekTo(Math.max(0, seconds), true);
+      const d = Number(this.player.getDuration?.() || 0);
+      this.callbacks?.onTimeUpdate(Math.max(0, seconds), Number.isFinite(d) ? d : 0);
+    } catch {}
+  }
+
+  public setVolume(vol01: number, muted: boolean): void {
+    this.desiredVolume = Math.round(Math.min(1, Math.max(0, vol01)) * 100);
+    this.desiredMuted = muted;
+    if (!this.player) return;
+    try {
+      this.player.setVolume(this.desiredVolume);
+      if (muted) this.player.mute();
+      else this.player.unMute();
+    } catch {}
+  }
+
+  public setPlaybackRate(rate: number): void {
+    this.desiredRate = rate;
+    if (!this.player) return;
+    try {
+      this.player.setPlaybackRate(rate);
+    } catch {}
+  }
+
+  public getCurrentTime(): number {
+    if (!this.active || !this.player) return 0;
+    try {
+      const t = Number(this.player.getCurrentTime?.() || 0);
+      return Number.isFinite(t) ? Math.max(0, t) : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  public getDuration(): number {
+    if (!this.active || !this.player) return 0;
+    try {
+      const d = Number(this.player.getDuration?.() || 0);
+      return Number.isFinite(d) ? Math.max(0, d) : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  public ensurePlayingIfActive(): void {
+    if (!this.active || !this.player) return;
+    try {
+      const state = this.player.getPlayerState?.();
+      if (state === 2 || state === 5) {
+        this.player.playVideo();
+      }
+    } catch {}
+  }
+}
+
+export const youtubeIframeController = new YouTubeIframeController();
+if(typeof document!=="undefined"&&!(window as any).__psBgResume){(window as any).__psBgResume=true;document.addEventListener("visibilitychange",function(){if(document.hidden&&youtubeIframeController.getStatus()==="playing"){setTimeout(function(){youtubeIframeController.play();},180);}});}
