@@ -5,7 +5,18 @@ const SAAVN_BASES = [
   'https://saavn.sumit.co/api',
 ];
 
-async function fetchJsonWithTimeout(url: string, ms = 4500): Promise<any> {
+const PIPED_INSTANCES = [
+  'https://pipedapi.kavin.rocks',
+  'https://pipedapi.adminforge.de',
+  'https://pipedapi.r4fo.com',
+];
+
+const INVIDIOUS_INSTANCES = [
+  'https://inv.nadeko.net',
+  'https://invidious.nerdvpn.de',
+];
+
+async function fetchJsonWithTimeout(url: string, ms = 3500): Promise<any> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
   try {
@@ -46,29 +57,57 @@ function extractAudioUrlsFromSaavnSong(song: any): string[] {
   return urls;
 }
 
-async function resolveSaavnAudioByQuery(query: string): Promise<string[]> {
+async function resolveByQuery(query: string): Promise<string[]> {
   const q = query.trim();
   if (!q) return [];
 
   for (const base of SAAVN_BASES) {
     const data = await fetchJsonWithTimeout(
       `${base}/search/songs?query=${encodeURIComponent(q)}&limit=5`,
-      4000
+      3200
     );
     const results = Array.isArray(data?.data?.results) ? data.data.results : [];
     for (const song of results) {
       const urls = extractAudioUrlsFromSaavnSong(song);
-      if (urls.length > 0) {
-        return urls;
-      }
+      if (urls.length > 0) return urls;
     }
   }
   return [];
 }
 
+async function resolveByVideoId(videoId: string): Promise<string[]> {
+  const results = await Promise.all([
+    ...PIPED_INSTANCES.map(async (base) => {
+      const data = await fetchJsonWithTimeout(`${base}/streams/${videoId}`, 2600);
+      const streams = Array.isArray(data?.audioStreams) ? data.audioStreams : [];
+      return streams
+        .filter((s: any) => typeof s?.url === 'string' && s.url.startsWith('https://'))
+        .sort((a: any, b: any) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0))
+        .map((s: any) => String(s.url));
+    }),
+    ...INVIDIOUS_INSTANCES.map(async (base) => {
+      const data = await fetchJsonWithTimeout(`${base}/api/v1/videos/${videoId}`, 2600);
+      const formats = Array.isArray(data?.adaptiveFormats) ? data.adaptiveFormats : [];
+      return formats
+        .filter((f: any) => String(f?.type || '').startsWith('audio/') && typeof f?.url === 'string')
+        .sort((a: any, b: any) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0))
+        .map((f: any) => String(f.url));
+    }),
+  ]);
+
+  const urls: string[] = [];
+  for (const list of results) {
+    for (const u of list) {
+      if (u && !urls.includes(u)) urls.push(u);
+    }
+  }
+  return urls;
+}
+
 export const onRequest: PagesFunction<Env> = async (context) => {
   const url = new URL(context.request.url);
   const query = url.searchParams.get('q') || '';
+  const videoId = url.searchParams.get('v') || '';
   const proxyTarget = url.searchParams.get('proxy') || '';
 
   if (proxyTarget) {
@@ -107,14 +146,13 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     }
   }
 
-  if (!query.trim()) {
-    return new Response(JSON.stringify({ urls: [] }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
-    });
+  let rawUrls: string[] = [];
+  if (query.trim()) {
+    rawUrls = await resolveByQuery(query);
+  } else if (/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+    rawUrls = await resolveByVideoId(videoId);
   }
 
-  const rawUrls = await resolveSaavnAudioByQuery(query);
   const origin = url.origin;
   const proxiedUrls = rawUrls.slice(0, 2).map((u) => `${origin}/api/stream?proxy=${encodeURIComponent(u)}`);
 
