@@ -165,12 +165,14 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = React.memo(({ onSelectArt
   const [isReordering, setIsReordering] = useState(false);
   const [activeTab, setActiveTab] = useState<'queue' | 'related'>('queue');
   const [relatedTracks, setRelatedTracks] = useState<Track[]>([]);
+  const [relatedBackupPool, setRelatedBackupPool] = useState<Track[]>([]);
   const [isLoadingRelated, setIsLoadingRelated] = useState(false);
   const lastFetchedSeedIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!currentTrack) {
       setRelatedTracks([]);
+      setRelatedBackupPool([]);
       lastFetchedSeedIdRef.current = null;
       return;
     }
@@ -181,10 +183,12 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = React.memo(({ onSelectArt
     lastFetchedSeedIdRef.current = currentTrack.id;
     setIsLoadingRelated(true);
 
-    fetchRelatedTracks(currentTrack, new Set([currentTrack.id]), 15)
+    // Fetch 25 related tracks: top 12 shown immediately, remaining 13 kept in instant replacement pool
+    fetchRelatedTracks(currentTrack, new Set([currentTrack.id]), 25)
       .then((tracks) => {
         if (!cancelled) {
-          setRelatedTracks(tracks);
+          setRelatedTracks(tracks.slice(0, 12));
+          setRelatedBackupPool(tracks.slice(12));
         }
       })
       .catch(() => {})
@@ -198,6 +202,43 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = React.memo(({ onSelectArt
       cancelled = true;
     };
   }, [currentTrack?.id, isQueueDrawerOpen, activeTab]);
+
+  // Clicking '+' adds the song to Queue AND instantly replaces that slot in Related with a fresh song
+  const handleAddRelatedAndReplace = useCallback(
+    (track: Track, index: number) => {
+      addToQueue(track);
+
+      if (relatedBackupPool.length > 0) {
+        const [replacement, ...restPool] = relatedBackupPool;
+        setRelatedBackupPool(restPool);
+        setRelatedTracks((prev) => {
+          const updated = [...prev];
+          updated[index] = replacement;
+          return updated;
+        });
+
+        // Silently top up backup pool when running low
+        if (restPool.length <= 2 && currentTrack) {
+          const exclude = new Set<string>([
+            currentTrack.id,
+            ...relatedTracks.map((t) => t.id),
+            ...restPool.map((t) => t.id),
+            ...userQueue.map((t) => t.id),
+          ]);
+          void fetchRelatedTracks(currentTrack, exclude, 12)
+            .then((more) => {
+              if (more.length > 0) {
+                setRelatedBackupPool((p) => [...p, ...more]);
+              }
+            })
+            .catch(() => {});
+        }
+      } else {
+        setRelatedTracks((prev) => prev.filter((_, i) => i !== index));
+      }
+    },
+    [addToQueue, currentTrack, relatedBackupPool, relatedTracks, userQueue]
+  );
 
   const userQueueDrag = useDragReorder({
     itemCount: userQueue.length,
@@ -244,7 +285,7 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = React.memo(({ onSelectArt
 
   return (
     <div
-      className={`fixed inset-0 z-[60] flex justify-end items-end md:items-stretch transition-opacity duration-300 ${
+      className={`fixed inset-0 z-[60] flex justify-end items-end md:items-stretch transition-opacity duration-200 ${
         isQueueDrawerOpen
           ? 'opacity-100 pointer-events-auto'
           : 'opacity-0 pointer-events-none'
@@ -289,7 +330,7 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = React.memo(({ onSelectArt
                   {activeTab === 'queue'
                     ? 'Drag the = handle to reorder tracks'
                     : currentTrack
-                    ? `Similar to ${currentTrack.title}`
+                    ? `Tap + to queue & auto-refresh with a new track`
                     : 'Discover similar tracks'}
                 </p>
               </div>
@@ -344,7 +385,7 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = React.memo(({ onSelectArt
               {currentTrack && relatedTracks.length > 0 && (
                 <div className="flex items-center justify-between px-1">
                   <span className="text-xs font-semibold text-[#B3B3B3]">
-                    {relatedTracks.length} recommended songs
+                    Recommended for you
                   </span>
                   <button
                     type="button"
@@ -364,7 +405,7 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = React.memo(({ onSelectArt
                 </div>
               ) : relatedTracks.length > 0 ? (
                 <div className="space-y-1">
-                  {relatedTracks.map((track) => (
+                  {relatedTracks.map((track, idx) => (
                     <div
                       key={track.id}
                       onClick={() => playTrack(track, relatedTracks)}
@@ -400,10 +441,10 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = React.memo(({ onSelectArt
                       >
                         <button
                           type="button"
-                          onClick={() => addToQueue(track)}
-                          title="Add to queue"
+                          onClick={() => handleAddRelatedAndReplace(track, idx)}
+                          title="Add to queue & load next suggestion"
                           aria-label={`Add ${track.title} to queue`}
-                          className="p-1.5 rounded-full text-[#B3B3B3] hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                          className="p-1.5 rounded-full bg-white/[0.06] text-[#B3B3B3] hover:text-black hover:bg-[#1DB954] active:scale-90 transition-all cursor-pointer"
                         >
                           <Plus size={15} />
                         </button>
@@ -500,7 +541,7 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = React.memo(({ onSelectArt
                   </div>
                 ) : (
                   <div className="px-3 py-3 rounded-lg bg-[#181818]/60 text-xs text-[#7A7A7A]">
-                    Use the 3-dots menu or Related tab “+” to queue songs next.
+                    Tap “+” in the Related tab or use the 3-dots menu to queue songs next.
                   </div>
                 )}
               </section>
