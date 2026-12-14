@@ -66,6 +66,7 @@ declare global {
       durationSec: number
     ) => void;
     __onNativeMediaAction?: (action: 'play' | 'pause' | 'next' | 'previous') => void;
+    __handleAndroidBackButton?: () => boolean;
   }
 }
 
@@ -231,11 +232,88 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [eqPreset, setEqPreset] = useState<EqualizerPresetId>('normal');
   const [eqBands, setEqBands] = useState<number[]>([...EQ_PRESETS.normal.gains]);
 
-  const [isNowPlayingOpen, setIsNowPlayingOpen] = useState(false);
-  const [isQueueDrawerOpen, setIsQueueDrawerOpen] = useState(false);
-  const [isEqualizerOpen, setIsEqualizerOpen] = useState(false);
+  const [isNowPlayingOpen, setIsNowPlayingOpenState] = useState(false);
+  const [isQueueDrawerOpen, setIsQueueDrawerOpenState] = useState(false);
+  const [isEqualizerOpen, setIsEqualizerOpenState] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  const isNowPlayingOpenRef = useRef(false);
+  const isQueueDrawerOpenRef = useRef(false);
+  const isEqualizerOpenRef = useRef(false);
+
+  const setIsNowPlayingOpen = useCallback((open: boolean) => {
+    isNowPlayingOpenRef.current = open;
+    setIsNowPlayingOpenState(open);
+    if (open && typeof window !== 'undefined') {
+      try {
+        window.history.pushState({ sonicwaveModal: 'now_playing' }, '');
+      } catch {}
+    }
+  }, []);
+
+  const setIsQueueDrawerOpen = useCallback((open: boolean) => {
+    isQueueDrawerOpenRef.current = open;
+    setIsQueueDrawerOpenState(open);
+    if (open && typeof window !== 'undefined') {
+      try {
+        window.history.pushState({ sonicwaveModal: 'queue' }, '');
+      } catch {}
+    }
+  }, []);
+
+  const setIsEqualizerOpen = useCallback((open: boolean) => {
+    isEqualizerOpenRef.current = open;
+    setIsEqualizerOpenState(open);
+    if (open && typeof window !== 'undefined') {
+      try {
+        window.history.pushState({ sonicwaveModal: 'equalizer' }, '');
+      } catch {}
+    }
+  }, []);
+
+  // Multi-step Back Button Handler:
+  // 1st Back -> Close Equalizer or Queue Drawer (keep Now Playing open)
+  // 2nd Back -> Close Now Playing Full-Screen -> Drop down to Mini-Player
+  // 3rd Back -> Navigate back to Home tab if on Search/Library/Import
+  const handleBackNavigationStep = useCallback((): boolean => {
+    if (isEqualizerOpenRef.current) {
+      isEqualizerOpenRef.current = false;
+      setIsEqualizerOpenState(false);
+      return true;
+    }
+    if (isQueueDrawerOpenRef.current) {
+      isQueueDrawerOpenRef.current = false;
+      setIsQueueDrawerOpenState(false);
+      return true;
+    }
+    if (isNowPlayingOpenRef.current) {
+      isNowPlayingOpenRef.current = false;
+      setIsNowPlayingOpenState(false);
+      return true;
+    }
+    const homeBtn =
+      typeof document !== 'undefined'
+        ? (document.querySelector('[data-nav-tab="home"], button[aria-label="Home"]') as HTMLElement | null)
+        : null;
+    if (homeBtn && homeBtn.getAttribute('aria-current') !== 'page') {
+      homeBtn.click();
+      return true;
+    }
+    return false;
+  }, []);
+
+  useEffect(() => {
+    window.__handleAndroidBackButton = handleBackNavigationStep;
+    const onPopState = () => {
+      handleBackNavigationStep();
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      delete window.__handleAndroidBackButton;
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, [handleBackNavigationStep]);
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -696,7 +774,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [populateRelatedQueueInBackground, showToast, triggerEndlessRadio]
   );
 
-  // Native Android MediaPlaybackService event listeners (zero-gap background audio + lock screen controls)
+  // Native Android MediaPlaybackService event listeners
   useEffect(() => {
     window.__onNativeMediaState = (state, posSec, durSec) => {
       if (activeEngineRef.current !== 'native_android') return;
@@ -1178,7 +1256,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setCurrentTrack((prev) => (prev && prev.id === hydratedTrack.id ? hydratedTrack : prev));
       }
 
-      // If running inside Android APK and URL is http/https, play via Native Android MediaPlaybackService for zero-gap lock-screen audio + media notification controls
       const nativeBridge = getNativeBridge();
       if (nativeBridge && src.startsWith('http')) {
         activeEngineRef.current = 'native_android';
@@ -1720,8 +1797,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setUpNext([]);
     setCurrentTime(0);
     setDuration(0);
-    setIsNowPlayingOpen(false);
-    setIsQueueDrawerOpen(false);
+    isNowPlayingOpenRef.current = false;
+    isQueueDrawerOpenRef.current = false;
+    setIsNowPlayingOpenState(false);
+    setIsQueueDrawerOpenState(false);
     if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
       try {
         navigator.mediaSession.playbackState = 'none';
@@ -2110,6 +2189,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       isQueueDrawerOpen,
       isEqualizerOpen,
       toastMessage,
+      setIsNowPlayingOpen,
+      setIsQueueDrawerOpen,
+      setIsEqualizerOpen,
       showToast,
       playTrack,
       playTrackList,
