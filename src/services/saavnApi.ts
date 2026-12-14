@@ -385,32 +385,77 @@ export async function searchYouTubeMusic(query: string): Promise<Track[]> {
   if (!cleaned) return [];
   const audioQuery = cleaned.toLowerCase().includes('audio') ? cleaned : `${cleaned} official audio`;
 
-  try {
+  // Search Piped & Invidious mirrors directly so we never depend on legacy Netlify endpoints
+  const pipedPromises = PIPED_MIRRORS.slice(0, 2).map(async (mirror): Promise<Track[]> => {
     const json = await fetchJsonWithTimeout(
-      `https://pulsestreams.netlify.app/.netlify/functions/yt-search?q=${encodeURIComponent(audioQuery)}`,
-      5500,
+      `${mirror}/search?q=${encodeURIComponent(audioQuery)}&filter=music_songs`,
+      3600,
       true
     );
     const items = Array.isArray(json?.items) ? json.items : [];
-    return items
-      .filter((item: any) => typeof item?.videoId === 'string' && /^[a-zA-Z0-9_-]{11}$/.test(item.videoId))
-      .map((item: any): Track => {
-        const title = cleanOfficialTitle(String(item.title || '')) || String(item.title || 'Untitled');
-        return {
-          id: `yt_${item.videoId}`,
-          title,
-          album: 'YouTube Music',
-          artists: [{ id: 'name:youtube', name: 'YouTube Music' }],
-          artistText: 'YouTube Music',
-          duration: 0,
-          image: `https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg`,
-          audioUrl: '',
-          source: 'youtube',
-          qualityLabel: 'HQ Stream',
-          videoId: item.videoId,
-          needsResolve: true,
-        };
+    const mapped: Track[] = [];
+    for (const item of items) {
+      const urlStr = String(item?.url || '');
+      const vidMatch = urlStr.match(/(?:v=|\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+      const videoId = vidMatch?.[1] || '';
+      if (!videoId) continue;
+      const rawTitle = String(item?.title || '');
+      const title = cleanOfficialTitle(rawTitle) || rawTitle || 'Untitled';
+      const uploader = decodeHtml(String(item?.uploaderName || 'YouTube Music'));
+      mapped.push({
+        id: `yt_${videoId}`,
+        title,
+        album: 'YouTube Music',
+        artists: [{ id: `name:${uploader.toLowerCase()}`, name: uploader }],
+        artistText: uploader,
+        duration: Number(item?.duration || 0),
+        image: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+        audioUrl: '',
+        source: 'youtube',
+        qualityLabel: 'HQ Stream',
+        videoId,
+        needsResolve: true,
       });
+    }
+    if (mapped.length === 0) throw new Error('No piped tracks');
+    return mapped;
+  });
+
+  const invPromises = INVIDIOUS_MIRRORS.map(async (mirror): Promise<Track[]> => {
+    const json = await fetchJsonWithTimeout(
+      `${mirror}/search?q=${encodeURIComponent(audioQuery)}&type=video`,
+      3800,
+      true
+    );
+    const items = Array.isArray(json) ? json : [];
+    const mapped: Track[] = [];
+    for (const item of items) {
+      const videoId = String(item?.videoId || '');
+      if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) continue;
+      const rawTitle = String(item?.title || '');
+      const title = cleanOfficialTitle(rawTitle) || rawTitle || 'Untitled';
+      const uploader = decodeHtml(String(item?.author || 'YouTube Music'));
+      mapped.push({
+        id: `yt_${videoId}`,
+        title,
+        album: 'YouTube Music',
+        artists: [{ id: `name:${uploader.toLowerCase()}`, name: uploader }],
+        artistText: uploader,
+        duration: Number(item?.lengthSeconds || 0),
+        image: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+        audioUrl: '',
+        source: 'youtube',
+        qualityLabel: 'HQ Stream',
+        videoId,
+        needsResolve: true,
+      });
+    }
+    if (mapped.length === 0) throw new Error('No invidious tracks');
+    return mapped;
+  });
+
+  try {
+    return await Promise.any([...pipedPromises, ...invPromises]);
   } catch {
     return [];
   }
@@ -916,40 +961,68 @@ export async function resolvePlayableStream(
       : '';
   const streamQuery = `${searchTitle} ${artistName}`.trim();
 
+  // 1. Resolve via JioSaavn first for iTunes/Deezer/YouTube metadata tracks so they get a direct 320kbps <audio> URL (instant playback + background play)
   if (streamQuery) {
     try {
-      const apiBase =
-        typeof window !== 'undefined' && window.location.origin.startsWith('http')
-          ? window.location.origin
-          : 'https://sonicwavemusic-2b6.pages.dev';
-      const data = await fetchJsonWithTimeout(
-        `${apiBase}/api/stream?q=${encodeURIComponent(streamQuery)}`,
-        4500,
-        true
-      );
-      const streamUrls: string[] = Array.isArray(data?.urls)
-        ? data.urls.filter((u: unknown): u is string => typeof u === 'string' && u.startsWith('http'))
-        : [];
-      if (streamUrls.length > 0) {
-        resolvedAudioCache.set(track.id, {
-          playbackMode: 'audio',
-          audioUrlHigh: streamUrls[0],
-          audioUrlSaver: streamUrls[1] || streamUrls[0],
-          fallbackUrls: streamUrls.slice(1),
-          youtubeVideoId: track.videoId,
-          qualityLabel: 'HQ Stream',
-        });
-        return {
-          playbackMode: 'audio',
-          url: streamUrls[0],
-          fallbackUrls: streamUrls.slice(1),
-          youtubeVideoId: track.videoId,
-          qualityLabel: 'HQ Stream',
-          audioUrlHigh: streamUrls[0],
-          audioUrlSaver: streamUrls[1] || streamUrls[0],
-        };
+      const saavnMatches = await searchJioSaavnSongs(streamQuery, 8, 1, false);
+      const bestMatch =
+        saavnMatches.find(
+          (cand) =>
+            computeTitleSimilarity(searchTitle, cand.title) >= 0.72 &&
+            (!artistName || artistsMatchStrictly([artistName], cand.artistText))
+        ) ||
+        saavnMatches.find((cand) => computeTitleSimilarity(searchTitle, cand.title) >= 0.85);
+
+      if (bestMatch) {
+        const chosenUrl = preferHigh
+          ? bestMatch.audioUrlHigh || bestMatch.audioUrl
+          : bestMatch.audioUrlSaver || bestMatch.audioUrl;
+        if (chosenUrl) {
+          const allFallbacks = (bestMatch.fallbackAudioUrls || []).filter((u) => u && u !== chosenUrl);
+          resolvedAudioCache.set(track.id, {
+            playbackMode: 'audio',
+            audioUrlHigh: bestMatch.audioUrlHigh || chosenUrl,
+            audioUrlSaver: bestMatch.audioUrlSaver || chosenUrl,
+            fallbackUrls: allFallbacks,
+            youtubeVideoId: track.videoId,
+            qualityLabel: bestMatch.qualityLabel || '320kbps',
+          });
+          return {
+            playbackMode: 'audio',
+            url: chosenUrl,
+            fallbackUrls: allFallbacks,
+            youtubeVideoId: track.videoId,
+            qualityLabel: bestMatch.qualityLabel || '320kbps',
+            audioUrlHigh: bestMatch.audioUrlHigh || chosenUrl,
+            audioUrlSaver: bestMatch.audioUrlSaver || chosenUrl,
+          };
+        }
       }
     } catch {}
+  }
+
+  // 2. Try Cloudflare Edge /api/stream if track already has a videoId or query
+  if (track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId)) {
+    const ytStreams = await resolveYouTubeAudioStreams(track.videoId);
+    if (ytStreams.length > 0) {
+      resolvedAudioCache.set(track.id, {
+        playbackMode: 'audio',
+        audioUrlHigh: ytStreams[0],
+        audioUrlSaver: ytStreams[1] || ytStreams[0],
+        fallbackUrls: ytStreams.slice(1),
+        youtubeVideoId: track.videoId,
+        qualityLabel: 'HQ Stream',
+      });
+      return {
+        playbackMode: 'audio',
+        url: ytStreams[0],
+        fallbackUrls: ytStreams.slice(1),
+        youtubeVideoId: track.videoId,
+        qualityLabel: 'HQ Stream',
+        audioUrlHigh: ytStreams[0],
+        audioUrlSaver: ytStreams[1] || ytStreams[0],
+      };
+    }
   }
 
   let primaryVideoId =
@@ -2151,27 +2224,80 @@ const LANGUAGE_RECIPES: Record<MusicLanguage, LanguageFeedRecipe> = {
   },
 };
 
-const DEFAULT_DISCOVERY_RECIPES: LanguageFeedRecipe[] = [
-  LANGUAGE_RECIPES.English,
-  LANGUAGE_RECIPES.Hindi,
-  LANGUAGE_RECIPES.Punjabi,
-  {
-    id: 'late-night-chill',
-    title: 'Late Night Drive',
-    subtitle: 'Smooth R&B, acoustic ballads, and atmospheric midnight cuts',
-    query: 'Arijit Singh Kesariya Chaleya Apna Bana Le',
-    language: 'hindi',
-    accentColor: '#1f4452',
-  },
-  {
-    id: 'workout-energy',
-    title: 'High-Voltage Energy',
-    subtitle: 'Adrenaline hip-hop and club tracks to keep momentum high',
-    query: 'Badshah Honey Singh Travis Scott',
-    language: 'hindi',
-    accentColor: '#2d3b5e',
-  },
+const DISCOVERY_VARIANT_POOLS: LanguageFeedRecipe[][] = [
+  [
+    LANGUAGE_RECIPES.Hindi,
+    LANGUAGE_RECIPES.Punjabi,
+    LANGUAGE_RECIPES.English,
+    {
+      id: 'late-night-chill',
+      title: 'Late Night Drive',
+      subtitle: 'Smooth R&B, acoustic ballads, and atmospheric midnight cuts',
+      query: 'Arijit Singh Kesariya Chaleya Apna Bana Le',
+      language: 'hindi',
+      accentColor: '#1f4452',
+    },
+    {
+      id: 'workout-energy',
+      title: 'High-Voltage Energy',
+      subtitle: 'Adrenaline hip-hop and club tracks to keep momentum high',
+      query: 'Badshah Honey Singh Travis Scott',
+      language: 'hindi',
+      accentColor: '#2d3b5e',
+    },
+  ],
+  [
+    {
+      id: 'bollywood-romance-mix',
+      title: 'Bollywood Romance & Soul',
+      subtitle: 'Heartfelt melodies from Atif Aslam, KK, Shreya Ghoshal & Arijit',
+      query: 'Atif Aslam KK Shreya Ghoshal romantic',
+      language: 'hindi',
+      accentColor: '#522b3e',
+    },
+    LANGUAGE_RECIPES.Tamil,
+    LANGUAGE_RECIPES.Punjabi,
+    {
+      id: 'indie-pop-discover',
+      title: 'Indie & Lo-Fi Chill',
+      subtitle: 'Anuv Jain, Prateek Kuhad, Zaeden & fresh acoustic favorites',
+      query: 'Anuv Jain Prateek Kuhad indie hindi',
+      language: 'hindi',
+      accentColor: '#244a42',
+    },
+    LANGUAGE_RECIPES.English,
+  ],
+  [
+    {
+      id: 'party-club-2026',
+      title: 'Party & Club Bangers 2026',
+      subtitle: 'Non-stop dancefloor anthems and festival hits',
+      query: 'Diljit Dosanjh Badshah Nora Fatehi party songs',
+      language: 'hindi',
+      accentColor: '#664319',
+    },
+    LANGUAGE_RECIPES.Telugu,
+    LANGUAGE_RECIPES.English,
+    {
+      id: 'retro-evergreen-gold',
+      title: '2000s Bollywood Gold',
+      subtitle: 'Pritam, Emraan Hashmi era & timeless nostalgic classics',
+      query: 'Pritam Emraan Hashmi KK Mohit Chauhan hits',
+      language: 'hindi',
+      accentColor: '#3a1f36',
+    },
+    LANGUAGE_RECIPES.Gujarati,
+  ],
 ];
+
+function shuffleWithRandomSeed<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
 
 export async function fetchItunesRssChart(country: 'in' | 'us'): Promise<Track[]> {
   try {
@@ -2577,9 +2703,11 @@ export async function fetchHomeFeed(selectedLanguages: MusicLanguage[]): Promise
 
   if (modulesRes.status === 'fulfilled' && modulesRes.value?.success && modulesRes.value?.data) {
     const trendingSongsRaw: RawSong[] = modulesRes.value.data?.trending?.songs || [];
-    const trendingTracks = trendingSongsRaw
-      .map(normalizeSong)
-      .filter((t): t is Track => t !== null && Boolean(t.audioUrl));
+    const trendingTracks = shuffleWithRandomSeed(
+      trendingSongsRaw
+        .map(normalizeSong)
+        .filter((t): t is Track => t !== null && Boolean(t.audioUrl))
+    );
     if (trendingTracks.length > 0) {
       sections.push({
         id: 'modules-trending',
@@ -2600,7 +2728,7 @@ export async function fetchHomeFeed(selectedLanguages: MusicLanguage[]): Promise
       query: 'top songs india 2026',
       language: 'hindi',
       accentColor: '#522b3e',
-      tracks: indiaChartRes.value,
+      tracks: shuffleWithRandomSeed(indiaChartRes.value),
     });
   }
 
@@ -2616,9 +2744,12 @@ export async function fetchHomeFeed(selectedLanguages: MusicLanguage[]): Promise
       query: 'global top hits 2026',
       language: 'english',
       accentColor: '#1f4e3d',
-      tracks: globalLiveTracks.slice(0, 25),
+      tracks: shuffleWithRandomSeed(globalLiveTracks).slice(0, 25),
     });
   }
+
+  const randomPool =
+    DISCOVERY_VARIANT_POOLS[Math.floor(Math.random() * DISCOVERY_VARIANT_POOLS.length)];
 
   const recipes: LanguageFeedRecipe[] =
     selectedLanguages.length > 0
@@ -2640,17 +2771,16 @@ export async function fetchHomeFeed(selectedLanguages: MusicLanguage[]): Promise
               ]
             : []),
         ]
-      : DEFAULT_DISCOVERY_RECIPES;
+      : shuffleWithRandomSeed(randomPool);
 
   const results = await Promise.allSettled(
     recipes.map(async (recipe) => {
-      const tracks = await searchSongs(recipe.query, 18, 0, false);
-      const sorted = [...tracks].sort((a, b) => {
-        const aDeriv = DERIVATIVE_KEYWORDS.some((kw) => a.title.toLowerCase().includes(kw)) ? 1 : 0;
-        const bDeriv = DERIVATIVE_KEYWORDS.some((kw) => b.title.toLowerCase().includes(kw)) ? 1 : 0;
-        if (aDeriv !== bDeriv) return aDeriv - bDeriv;
-        return (b.playCount || 0) - (a.playCount || 0);
-      });
+      const randomPage = Math.floor(Math.random() * 2);
+      const tracks = await searchSongs(recipe.query, 20, randomPage, false);
+      const filtered = tracks.filter(
+        (t) => !DERIVATIVE_KEYWORDS.some((kw) => t.title.toLowerCase().includes(kw))
+      );
+      const poolToShuffle = filtered.length >= 6 ? filtered : tracks;
       return {
         id: recipe.id,
         title: recipe.title,
@@ -2658,7 +2788,7 @@ export async function fetchHomeFeed(selectedLanguages: MusicLanguage[]): Promise
         query: recipe.query,
         language: recipe.language,
         accentColor: recipe.accentColor,
-        tracks: sorted,
+        tracks: shuffleWithRandomSeed(poolToShuffle),
       } satisfies CategorySection;
     })
   );
@@ -2684,7 +2814,7 @@ export async function fetchHomeFeed(selectedLanguages: MusicLanguage[]): Promise
       query: 'latest tamil telugu malayalam kannada hits',
       language: 'tamil',
       accentColor: '#1E5278',
-      tracks: dedupeTrackList(southHitsRes.value),
+      tracks: shuffleWithRandomSeed(dedupeTrackList(southHitsRes.value)),
     });
   }
 
@@ -2705,7 +2835,7 @@ export async function fetchHomeFeed(selectedLanguages: MusicLanguage[]): Promise
 
   return {
     sections,
-    featuredArtists: Array.from(artistMap.values()),
+    featuredArtists: shuffleWithRandomSeed(Array.from(artistMap.values())),
   };
 }
 
