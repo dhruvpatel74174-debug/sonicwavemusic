@@ -1,14 +1,18 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   GripHorizontal,
   ListMusic,
   Loader2,
+  Play,
+  Plus,
   Radio,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import { ArtistRef, Track } from '../types/music';
 import { usePlayer } from '../context/PlayerContext';
+import { fetchRelatedTracks } from '../services/saavnApi';
 import { formatDuration } from '../utils/format';
 import { useDragReorder } from '../hooks/useDragReorder';
 import { useSwipeDownToClose } from '../hooks/useSwipeDownToClose';
@@ -31,9 +35,6 @@ interface QueueTrackRowProps {
   onSelectArtist: (artist: ArtistRef) => void;
 }
 
-/**
- * Memoized queue row with stable props so shuffling/reordering moves DOM nodes cleanly at 60fps.
- */
 const QueueTrackRow: React.FC<QueueTrackRowProps> = React.memo(
   ({
     track,
@@ -94,7 +95,6 @@ const QueueTrackRow: React.FC<QueueTrackRowProps> = React.memo(
           </div>
         </div>
 
-        {/* Remove + YouTube Music Style `=` Drag-to-Reorder Handle */}
         <div
           className="flex items-center gap-1 shrink-0"
           onClick={(e) => e.stopPropagation()}
@@ -128,9 +128,6 @@ const QueueTrackRow: React.FC<QueueTrackRowProps> = React.memo(
   }
 );
 
-/**
- * Generates stable React keys (`track.id`, with suffix only when exact same track appears multiple times).
- */
 function buildStableQueueKeys(tracks: Track[]): string[] {
   const seen = new Map<string, number>();
   return tracks.map((t) => {
@@ -152,6 +149,9 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = React.memo(({ onSelectArt
     isQueueDrawerOpen,
     setIsQueueDrawerOpen,
     setIsNowPlayingOpen,
+    playTrack,
+    playTrackList,
+    addToQueue,
     reorderUserQueue,
     reorderUpNext,
     removeFromUserQueue,
@@ -163,6 +163,41 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = React.memo(({ onSelectArt
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [isReordering, setIsReordering] = useState(false);
+  const [activeTab, setActiveTab] = useState<'queue' | 'related'>('queue');
+  const [relatedTracks, setRelatedTracks] = useState<Track[]>([]);
+  const [isLoadingRelated, setIsLoadingRelated] = useState(false);
+  const lastFetchedSeedIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!currentTrack) {
+      setRelatedTracks([]);
+      lastFetchedSeedIdRef.current = null;
+      return;
+    }
+    if (!isQueueDrawerOpen && activeTab !== 'related') return;
+    if (lastFetchedSeedIdRef.current === currentTrack.id && relatedTracks.length > 0) return;
+
+    let cancelled = false;
+    lastFetchedSeedIdRef.current = currentTrack.id;
+    setIsLoadingRelated(true);
+
+    fetchRelatedTracks(currentTrack, new Set([currentTrack.id]), 15)
+      .then((tracks) => {
+        if (!cancelled) {
+          setRelatedTracks(tracks);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) {
+          setIsLoadingRelated(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentTrack?.id, isQueueDrawerOpen, activeTab]);
 
   const userQueueDrag = useDragReorder({
     itemCount: userQueue.length,
@@ -198,6 +233,12 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = React.memo(({ onSelectArt
     [onSelectArtist, setIsNowPlayingOpen, setIsQueueDrawerOpen]
   );
 
+  const handlePlayAllRelated = useCallback(() => {
+    if (relatedTracks.length === 0) return;
+    playTrackList(relatedTracks, 0, false);
+    setActiveTab('queue');
+  }, [playTrackList, relatedTracks]);
+
   const userQueueKeys = useMemo(() => buildStableQueueKeys(userQueue), [userQueue]);
   const upNextKeys = useMemo(() => buildStableQueueKeys(upNext), [upNext]);
 
@@ -214,10 +255,8 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = React.memo(({ onSelectArt
       aria-label="Playback Queue"
       aria-hidden={!isQueueDrawerOpen}
     >
-      {/* Backdrop */}
       <div className="absolute inset-0 bg-black/65" />
 
-      {/* GPU-Accelerated Slide-Up Mobile Sheet / Desktop Side Drawer */}
       <div
         {...touchHandlers}
         style={sheetTransformStyle}
@@ -237,171 +276,291 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = React.memo(({ onSelectArt
         {/* Drawer Header */}
         <div
           data-sheet-drag-zone="true"
-          className="px-5 py-3 border-b border-white/10 flex items-center justify-between gap-3 shrink-0"
+          className="px-5 pt-2 pb-3 border-b border-white/10 shrink-0 space-y-3"
         >
-          <div className="flex items-center gap-2.5">
-            <ListMusic size={19} className="text-[#1DB954]" />
-            <div>
-              <h2 className="text-base font-bold text-white tracking-tight leading-tight">Queue</h2>
-              <p className="text-[11px] text-[#8A8A8A]">Drag the = handle to reorder tracks</p>
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <ListMusic size={19} className="text-[#1DB954]" />
+              <div>
+                <h2 className="text-base font-bold text-white tracking-tight leading-tight">
+                  {activeTab === 'queue' ? 'Queue' : 'Related Songs'}
+                </h2>
+                <p className="text-[11px] text-[#8A8A8A]">
+                  {activeTab === 'queue'
+                    ? 'Drag the = handle to reorder tracks'
+                    : currentTrack
+                    ? `Similar to ${currentTrack.title}`
+                    : 'Discover similar tracks'}
+                </p>
+              </div>
             </div>
+
+            <button
+              type="button"
+              onClick={handleCloseDrawer}
+              aria-label="Close queue drawer"
+              className="p-2 rounded-full text-[#B3B3B3] hover:text-white hover:bg-white/10 active:scale-95 transition-all cursor-pointer"
+            >
+              <X size={18} />
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={handleCloseDrawer}
-            aria-label="Close queue drawer"
-            className="p-2 rounded-full text-[#B3B3B3] hover:text-white hover:bg-white/10 active:scale-95 transition-all cursor-pointer"
-          >
-            <X size={18} />
-          </button>
+          {/* YT Music Style Queue | Related Switcher */}
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#181818] border border-white/[0.06]">
+            <button
+              type="button"
+              onClick={() => setActiveTab('queue')}
+              className={`flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                activeTab === 'queue'
+                  ? 'bg-[#282828] text-white shadow-sm'
+                  : 'text-[#B3B3B3] hover:text-white'
+              }`}
+            >
+              <ListMusic size={14} className={activeTab === 'queue' ? 'text-[#1DB954]' : ''} />
+              <span>Up Next ({userQueue.length + upNext.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('related')}
+              className={`flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                activeTab === 'related'
+                  ? 'bg-[#282828] text-white shadow-sm'
+                  : 'text-[#B3B3B3] hover:text-white'
+              }`}
+            >
+              <Sparkles size={14} className={activeTab === 'related' ? 'text-[#1DB954]' : ''} />
+              <span>Related</span>
+            </button>
+          </div>
         </div>
 
-        {/* Scrollable 3-Section Queue Body (stays overflow-y-auto so edge auto-scroll works while dragging!) */}
+        {/* Scrollable Body */}
         <div
           ref={scrollContainerRef}
           className="flex-1 px-4 py-4 space-y-6 overflow-y-auto smooth-scroll-surface"
         >
-          {/* Section A: Now Playing */}
-          <section>
-            <h3 className="px-2 text-xs font-bold text-[#B3B3B3] mb-2">Now Playing</h3>
-            {currentTrack ? (
-              <div className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-[#181818] border border-white/[0.06]">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <MediaArtwork
-                    src={currentTrack.image}
-                    alt={currentTrack.title}
-                    className="w-11 h-11 rounded-sm"
-                    iconSize={18}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold text-[#1DB954] truncate">
-                      {currentTrack.title}
-                    </p>
-                    <ClickableArtists
-                      artists={currentTrack.artists}
-                      onSelectArtist={handleArtistClick}
-                      className="text-xs text-[#B3B3B3] truncate mt-0.5"
-                    />
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0 pr-1">
-                  {isPlaying && (
-                    <div className="flex items-end gap-[2px] h-3.5" aria-label="Playing">
-                      <span className="w-[3px] h-full bg-[#1DB954] rounded-xs eq-bar" style={{ animationDelay: '0ms' }} />
-                      <span className="w-[3px] h-full bg-[#1DB954] rounded-xs eq-bar" style={{ animationDelay: '180ms' }} />
-                      <span className="w-[3px] h-full bg-[#1DB954] rounded-xs eq-bar" style={{ animationDelay: '340ms' }} />
-                    </div>
-                  )}
-                  <span className="text-[11px] font-mono tabular-nums text-[#B3B3B3]">
-                    {formatDuration(currentTrack.duration)}
+          {activeTab === 'related' ? (
+            <section className="space-y-3">
+              {currentTrack && relatedTracks.length > 0 && (
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-xs font-semibold text-[#B3B3B3]">
+                    {relatedTracks.length} recommended songs
                   </span>
+                  <button
+                    type="button"
+                    onClick={handlePlayAllRelated}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#1DB954] text-black text-xs font-bold hover:brightness-105 active:scale-95 transition-all cursor-pointer"
+                  >
+                    <Play size={12} fill="currentColor" />
+                    <span>Play All Related</span>
+                  </button>
                 </div>
-              </div>
-            ) : (
-              <p className="px-2 text-xs text-[#7A7A7A]">No track currently playing.</p>
-            )}
-          </section>
-
-          {/* Section B: Next in Queue (Play Next / Add to Queue) */}
-          <section>
-            <div className="flex items-center justify-between px-2 mb-2">
-              <h3 className="text-xs font-bold text-white">
-                Next in Queue{' '}
-                <span className="text-[#B3B3B3] font-mono tabular-nums font-normal">
-                  ({userQueue.length})
-                </span>
-              </h3>
-              {userQueue.length > 0 && (
-                <button
-                  type="button"
-                  onClick={clearUserQueue}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#B3B3B3] hover:text-white transition-colors cursor-pointer"
-                >
-                  <Trash2 size={12} />
-                  <span>Clear</span>
-                </button>
               )}
-            </div>
 
-            {userQueue.length > 0 ? (
-              <div className="space-y-0.5">
-                {userQueue.map((track, idx) => (
-                  <QueueTrackRow
-                    key={userQueueKeys[idx]}
-                    track={track}
-                    index={idx}
-                    isRowDragging={userQueueDrag.activeDragIndex === idx}
-                    isDraggingAny={userQueueDrag.isDraggingAny}
-                    setRowRef={userQueueDrag.setRowRef}
-                    getHandleProps={userQueueDrag.getHandleProps}
-                    onJump={jumpToUserQueueIndex}
-                    onRemove={removeFromUserQueue}
-                    onSelectArtist={handleArtistClick}
-                  />
-                ))}
-              </div>
-            ) : (
-              <div className="px-3 py-3 rounded-lg bg-[#181818]/60 text-xs text-[#7A7A7A]">
-                Use the 3-dots menu on any song to choose “Play Next” or “Add to Queue”.
-              </div>
-            )}
-          </section>
+              {isLoadingRelated ? (
+                <div className="flex items-center justify-center gap-2 py-10 text-xs text-[#1DB954]">
+                  <Loader2 size={16} className="animate-spin" />
+                  <span>Finding related songs...</span>
+                </div>
+              ) : relatedTracks.length > 0 ? (
+                <div className="space-y-1">
+                  {relatedTracks.map((track) => (
+                    <div
+                      key={track.id}
+                      onClick={() => playTrack(track, relatedTracks)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') playTrack(track, relatedTracks);
+                      }}
+                      className="group flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg hover:bg-white/[0.08] transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <MediaArtwork
+                          src={track.image}
+                          alt={track.title}
+                          className="w-10 h-10 rounded-sm"
+                          iconSize={16}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-semibold text-white truncate">
+                            {track.title}
+                          </p>
+                          <ClickableArtists
+                            artists={track.artists}
+                            onSelectArtist={handleArtistClick}
+                            className="text-[11px] text-[#B3B3B3] truncate"
+                          />
+                        </div>
+                      </div>
 
-          {/* Section C: Next Up (Remaining Playlist / Auto-Play) */}
-          <section>
-            <div className="flex items-center justify-between px-2 mb-2">
-              <h3 className="text-xs font-bold text-white">
-                Next Up{' '}
-                <span className="text-[#B3B3B3] font-mono tabular-nums font-normal">
-                  ({upNext.length})
-                </span>
-              </h3>
-              <button
-                type="button"
-                onClick={() => setAutoPlayRadio(!autoPlayRadio)}
-                className={`inline-flex items-center gap-1.5 text-[11px] font-semibold transition-colors cursor-pointer ${
-                  autoPlayRadio ? 'text-[#1DB954]' : 'text-[#7A7A7A] hover:text-[#B3B3B3]'
-                }`}
-                title="Automatically queue related tracks when the playlist ends"
-              >
-                <Radio size={13} />
-                <span>Auto-Play {autoPlayRadio ? 'On' : 'Off'}</span>
-              </button>
-            </div>
+                      <div
+                        className="flex items-center gap-1.5 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => addToQueue(track)}
+                          title="Add to queue"
+                          aria-label={`Add ${track.title} to queue`}
+                          className="p-1.5 rounded-full text-[#B3B3B3] hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                        >
+                          <Plus size={15} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="px-3 py-6 rounded-lg bg-[#181818]/60 text-xs text-[#7A7A7A] text-center">
+                  Play any song to see similar recommendations here.
+                </div>
+              )}
+            </section>
+          ) : (
+            <>
+              {/* Section A: Now Playing */}
+              <section>
+                <h3 className="px-2 text-xs font-bold text-[#B3B3B3] mb-2">Now Playing</h3>
+                {currentTrack ? (
+                  <div className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-[#181818] border border-white/[0.06]">
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <MediaArtwork
+                        src={currentTrack.image}
+                        alt={currentTrack.title}
+                        className="w-11 h-11 rounded-sm"
+                        iconSize={18}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-[#1DB954] truncate">
+                          {currentTrack.title}
+                        </p>
+                        <ClickableArtists
+                          artists={currentTrack.artists}
+                          onSelectArtist={handleArtistClick}
+                          className="text-xs text-[#B3B3B3] truncate mt-0.5"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 pr-1">
+                      {isPlaying && (
+                        <div className="flex items-end gap-[2px] h-3.5" aria-label="Playing">
+                          <span className="w-[3px] h-full bg-[#1DB954] rounded-xs eq-bar" style={{ animationDelay: '0ms' }} />
+                          <span className="w-[3px] h-full bg-[#1DB954] rounded-xs eq-bar" style={{ animationDelay: '180ms' }} />
+                          <span className="w-[3px] h-full bg-[#1DB954] rounded-xs eq-bar" style={{ animationDelay: '340ms' }} />
+                        </div>
+                      )}
+                      <span className="text-[11px] font-mono tabular-nums text-[#B3B3B3]">
+                        {formatDuration(currentTrack.duration)}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="px-2 text-xs text-[#7A7A7A]">No track currently playing.</p>
+                )}
+              </section>
 
-            {isFetchingRadio && (
-              <div className="flex items-center gap-2 px-3 py-3 text-xs text-[#1DB954]">
-                <Loader2 size={14} className="animate-spin" />
-                <span>Loading related radio tracks...</span>
-              </div>
-            )}
+              {/* Section B: Next in Queue (Play Next / Add to Queue) */}
+              <section>
+                <div className="flex items-center justify-between px-2 mb-2">
+                  <h3 className="text-xs font-bold text-white">
+                    Next in Queue{' '}
+                    <span className="text-[#B3B3B3] font-mono tabular-nums font-normal">
+                      ({userQueue.length})
+                    </span>
+                  </h3>
+                  {userQueue.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearUserQueue}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#B3B3B3] hover:text-white transition-colors cursor-pointer"
+                    >
+                      <Trash2 size={12} />
+                      <span>Clear</span>
+                    </button>
+                  )}
+                </div>
 
-            {upNext.length > 0 ? (
-              <div className="space-y-0.5">
-                {upNext.map((track, idx) => (
-                  <QueueTrackRow
-                    key={upNextKeys[idx]}
-                    track={track}
-                    index={idx}
-                    isRowDragging={upNextDrag.activeDragIndex === idx}
-                    isDraggingAny={upNextDrag.isDraggingAny}
-                    setRowRef={upNextDrag.setRowRef}
-                    getHandleProps={upNextDrag.getHandleProps}
-                    onJump={jumpToUpNextIndex}
-                    onRemove={removeFromUpNext}
-                    onSelectArtist={handleArtistClick}
-                  />
-                ))}
-              </div>
-            ) : (
-              <div className="px-3 py-3 rounded-lg bg-[#181818]/60 text-xs text-[#7A7A7A]">
-                {autoPlayRadio
-                  ? 'Endless Auto-Play Radio will automatically queue related tracks when this song finishes.'
-                  : 'End of queue. Enable Auto-Play Radio to keep similar music playing.'}
-              </div>
-            )}
-          </section>
+                {userQueue.length > 0 ? (
+                  <div className="space-y-0.5">
+                    {userQueue.map((track, idx) => (
+                      <QueueTrackRow
+                        key={userQueueKeys[idx]}
+                        track={track}
+                        index={idx}
+                        isRowDragging={userQueueDrag.activeDragIndex === idx}
+                        isDraggingAny={userQueueDrag.isDraggingAny}
+                        setRowRef={userQueueDrag.setRowRef}
+                        getHandleProps={userQueueDrag.getHandleProps}
+                        onJump={jumpToUserQueueIndex}
+                        onRemove={removeFromUserQueue}
+                        onSelectArtist={handleArtistClick}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="px-3 py-3 rounded-lg bg-[#181818]/60 text-xs text-[#7A7A7A]">
+                    Use the 3-dots menu or Related tab “+” to queue songs next.
+                  </div>
+                )}
+              </section>
+
+              {/* Section C: Next Up (Remaining Playlist / Auto-Play) */}
+              <section>
+                <div className="flex items-center justify-between px-2 mb-2">
+                  <h3 className="text-xs font-bold text-white">
+                    Next Up{' '}
+                    <span className="text-[#B3B3B3] font-mono tabular-nums font-normal">
+                      ({upNext.length})
+                    </span>
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setAutoPlayRadio(!autoPlayRadio)}
+                    className={`inline-flex items-center gap-1.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                      autoPlayRadio ? 'text-[#1DB954]' : 'text-[#7A7A7A] hover:text-[#B3B3B3]'
+                    }`}
+                    title="Automatically queue related tracks when the playlist ends"
+                  >
+                    <Radio size={13} />
+                    <span>Auto-Play {autoPlayRadio ? 'On' : 'Off'}</span>
+                  </button>
+                </div>
+
+                {isFetchingRadio && (
+                  <div className="flex items-center gap-2 px-3 py-3 text-xs text-[#1DB954]">
+                    <Loader2 size={14} className="animate-spin" />
+                    <span>Loading related radio tracks...</span>
+                  </div>
+                )}
+
+                {upNext.length > 0 ? (
+                  <div className="space-y-0.5">
+                    {upNext.map((track, idx) => (
+                      <QueueTrackRow
+                        key={upNextKeys[idx]}
+                        track={track}
+                        index={idx}
+                        isRowDragging={upNextDrag.activeDragIndex === idx}
+                        isDraggingAny={upNextDrag.isDraggingAny}
+                        setRowRef={upNextDrag.setRowRef}
+                        getHandleProps={upNextDrag.getHandleProps}
+                        onJump={jumpToUpNextIndex}
+                        onRemove={removeFromUpNext}
+                        onSelectArtist={handleArtistClick}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="px-3 py-3 rounded-lg bg-[#181818]/60 text-xs text-[#7A7A7A]">
+                    {autoPlayRadio
+                      ? 'Endless Auto-Play Radio will automatically queue related tracks when this song finishes.'
+                      : 'End of queue. Enable Auto-Play Radio to keep similar music playing.'}
+                  </div>
+                )}
+              </section>
+            </>
+          )}
         </div>
       </div>
     </div>
