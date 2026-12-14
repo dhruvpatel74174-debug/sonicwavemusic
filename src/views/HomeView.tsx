@@ -48,6 +48,50 @@ interface HomeViewProps {
   onOpenPlaylist: (playlistId: string) => void;
 }
 
+interface PersistedHomeSnapshot {
+  sections: CategorySection[];
+  newReleases: Track[];
+  featuredArtists: ArtistRef[];
+  savedAt: number;
+}
+
+const HOME_CACHE_PREFIX = 'sonicwave_home_v2_';
+const HUB_CACHE_KEY = 'sonicwave_hubs_v2';
+
+function readHomeSnapshot(key: string): PersistedHomeSnapshot | null {
+  try {
+    const raw = localStorage.getItem(`${HOME_CACHE_PREFIX}${key}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PersistedHomeSnapshot;
+    if (Array.isArray(parsed?.sections) && parsed.sections.length > 0) {
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+function writeHomeSnapshot(key: string, data: PersistedHomeSnapshot): void {
+  try {
+    localStorage.setItem(`${HOME_CACHE_PREFIX}${key}`, JSON.stringify(data));
+  } catch {}
+}
+
+function readHubCache(): Partial<Record<LanguageHubId, LanguageHubData>> {
+  try {
+    const raw = localStorage.getItem(HUB_CACHE_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) || {};
+  } catch {
+    return {};
+  }
+}
+
+function writeHubCache(next: Partial<Record<LanguageHubId, LanguageHubData>>): void {
+  try {
+    localStorage.setItem(HUB_CACHE_KEY, JSON.stringify(next));
+  } catch {}
+}
+
 const DAILY_MIX_COLORS = ['#1DB954', '#2E77D0', '#E13300', '#8D67AB'];
 
 function pickDefaultLanguageHub(langs?: MusicLanguage[]): LanguageHubId {
@@ -73,27 +117,38 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const { guest, setShowLanguageModal } = useGuest();
   const { currentTrack, isPlaying, playTrack, playTrackList, togglePlayPause } = usePlayer();
 
-  // Official Spotify Home top filter pills: All | Music | Daily Mixes | New Releases
   const [homeTab, setHomeTab] = useState<HomeFilterTab>('all');
 
-  // Dedicated Language Hub state (Hindi Hits, Telugu & Tamil Latest, Punjabi Chartbusters, English Global, Gujarati & Regional)
   const [activeHubId, setActiveHubId] = useState<LanguageHubId>(() =>
     pickDefaultLanguageHub(guest?.languages)
   );
-  const [hubCache, setHubCache] = useState<Partial<Record<LanguageHubId, LanguageHubData>>>({});
+  const [hubCache, setHubCache] = useState<Partial<Record<LanguageHubId, LanguageHubData>>>(() =>
+    readHubCache()
+  );
   const [loadingHub, setLoadingHub] = useState(false);
 
-  const [sections, setSections] = useState<CategorySection[]>([]);
-  const [newReleases, setNewReleases] = useState<Track[]>([]);
-  const [featuredArtists, setFeaturedArtists] = useState<ArtistRef[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [heroAccent, setHeroAccent] = useState('#1f4e3d');
-
   const languagesKey = guest?.languages.join(',') || 'default';
+  const initialSnapshot = useMemo(() => readHomeSnapshot(languagesKey), [languagesKey]);
 
-  const loadFeed = async () => {
-    setLoading(true);
+  const [sections, setSections] = useState<CategorySection[]>(
+    () => initialSnapshot?.sections || []
+  );
+  const [newReleases, setNewReleases] = useState<Track[]>(
+    () => initialSnapshot?.newReleases || []
+  );
+  const [featuredArtists, setFeaturedArtists] = useState<ArtistRef[]>(
+    () => initialSnapshot?.featuredArtists || []
+  );
+  const [loading, setLoading] = useState<boolean>(() => !initialSnapshot);
+  const [error, setError] = useState<string | null>(null);
+  const [heroAccent, setHeroAccent] = useState(
+    () => initialSnapshot?.sections?.[0]?.accentColor || '#1f4e3d'
+  );
+
+  const loadFeed = async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const langs = guest?.languages || [];
@@ -103,22 +158,41 @@ export const HomeView: React.FC<HomeViewProps> = ({
       ]);
       setSections(homeData.sections);
       setFeaturedArtists(homeData.featuredArtists);
-      setNewReleases(freshReleases);
+      if (freshReleases.length > 0) {
+        setNewReleases(freshReleases);
+      }
       if (homeData.sections[0]?.accentColor) {
         setHeroAccent(homeData.sections[0].accentColor);
       }
+      writeHomeSnapshot(languagesKey, {
+        sections: homeData.sections,
+        newReleases: freshReleases.length > 0 ? freshReleases : newReleases,
+        featuredArtists: homeData.featuredArtists,
+        savedAt: Date.now(),
+      });
     } catch {
-      setError('Could not load live catalog right now. Please try again.');
+      if (!silent && sections.length === 0) {
+        setError('Could not load live catalog right now. Please try again.');
+      }
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    void loadFeed();
+    const cached = readHomeSnapshot(languagesKey);
+    if (cached) {
+      setSections(cached.sections);
+      setNewReleases(cached.newReleases);
+      setFeaturedArtists(cached.featuredArtists);
+      setLoading(false);
+      // Silently revalidate in background without showing skeleton loaders
+      void loadFeed(true);
+    } else {
+      void loadFeed(false);
+    }
   }, [languagesKey]);
 
-  // Load selected Language Hub (Top Songs + Language-Specific Albums) on demand & cache it
   useEffect(() => {
     if (hubCache[activeHubId]) {
       setLoadingHub(false);
@@ -130,7 +204,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
     fetchLanguageHubFeed(activeHubId)
       .then((data) => {
         if (!cancelled) {
-          setHubCache((prev) => ({ ...prev, [activeHubId]: data }));
+          setHubCache((prev) => {
+            const updated = { ...prev, [activeHubId]: data };
+            writeHubCache(updated);
+            return updated;
+          });
         }
       })
       .finally(() => {
@@ -146,7 +224,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const activeHubOption =
     LANGUAGE_HUB_OPTIONS.find((h) => h.id === activeHubId) || LANGUAGE_HUB_OPTIONS[0];
 
-  // Dynamic Play Count Analytics from localStorage
   const sortedByPlays = useMemo(() => {
     if (!guest?.playCounts) return [];
     return Object.values(guest.playCounts)
@@ -179,7 +256,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return (guest?.recentlyPlayed || []).slice(0, 12);
   }, [guest?.recentlyPlayed]);
 
-  // Auto-generate Personalized Daily Mixes 1-4 ("Made For [Guest_ID]")
   const dailyMixes: DailyMixCardData[] = useMemo(() => {
     const allCatalogTracks = sections.flatMap((s) => s.tracks);
     const liked = guest?.likedSongs || [];
@@ -277,7 +353,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return mixes.slice(0, 4);
   }, [sections, newReleases, guest?.likedSongs, guest?.recentlyPlayed, guest?.languages, heavyRotationTracks]);
 
-  // Explore More large rounded square cards
   const exploreMoreCards = useMemo(() => {
     const items = [
       {
@@ -328,7 +403,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return items;
   }, [heavyRotationTracks, newReleases, sections, jumpBackInTracks]);
 
-  // Frequent artists from playCounts or featured
   const topFrequentArtists = useMemo(() => {
     const artistCountMap = new Map<string, { artist: ArtistRef; count: number }>();
     for (const entry of sortedByPlays) {
@@ -355,7 +429,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return ranked;
   }, [sortedByPlays, featuredArtists]);
 
-  // Exact Spotify 2-Column Quick-Access Grid (8 compact horizontal cards)
   const quickAccessItems = useMemo(() => {
     type QuickItem = {
       id: string;
@@ -396,7 +469,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
       });
     }
 
-    // Add up to 2 user playlists
     for (const pl of (guest?.playlists || []).slice(0, 2)) {
       items.push({
         id: `qa-pl-${pl.id}`,
@@ -410,7 +482,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
       });
     }
 
-    // Add up to 2 frequent/top artists
     for (const artist of topFrequentArtists.slice(0, 2)) {
       if (items.length >= 6) break;
       items.push({
@@ -424,7 +495,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
       });
     }
 
-    // Fill remaining slots up to 8 with recent tracks or new releases
     const fillPool = [
       ...jumpBackInTracks,
       ...newReleases,
@@ -502,7 +572,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
           background: `linear-gradient(180deg, ${heroAccent}99 0%, #121212 100%)`,
         }}
       >
-        {/* Top Row: Guest Profile Avatar + Official Spotify Horizontal Filter Pills (All / Music / Daily Mixes / New Releases) */}
         <div className="flex items-center justify-between gap-3 mb-5">
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar max-w-full py-0.5">
             <button
@@ -544,7 +613,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </button>
         </div>
 
-        {/* Time-of-day Greeting */}
         <div className="mb-4">
           <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
             {getGreeting()}
@@ -556,7 +624,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </p>
         </div>
 
-        {/* Exact Spotify 2-Column Mobile / 4-Column Desktop Quick-Access Grid (8 Compact Horizontal Cards) */}
         {showQuickAccess && (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
             {quickAccessItems.map((item) => (
@@ -637,7 +704,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
       {/* Main Personalized Spotify Shelves */}
       <div className="px-4 sm:px-6 lg:px-8 space-y-9 mt-2">
-        {loading && (
+        {loading && sections.length === 0 && (
           <div className="space-y-8">
             {[0, 1, 2].map((row) => (
               <div key={row}>
@@ -659,12 +726,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         )}
 
-        {!loading && error && (
+        {!loading && error && sections.length === 0 && (
           <div className="bg-[#181818] border border-white/10 rounded-xl p-8 text-center max-w-md mx-auto">
             <p className="text-sm text-[#B3B3B3] mb-4">{error}</p>
             <button
               type="button"
-              onClick={() => void loadFeed()}
+              onClick={() => void loadFeed(false)}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black text-sm font-bold cursor-pointer"
             >
               <RefreshCw size={15} />
@@ -673,9 +740,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         )}
 
-        {!loading && !error && (
+        {sections.length > 0 && (
           <>
-            {/* 1. Made For You — Daily Mixes 1-4 (Large Rounded Square Cards) */}
             {showMadeForYou && dailyMixes.length > 0 && (
               <section aria-labelledby="section-daily-mixes">
                 <div className="flex items-end justify-between gap-4 mb-4">
@@ -769,7 +835,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </section>
             )}
 
-            {/* 2. Explore More — Large Rounded Square Mix & Wrapped Cards */}
             {showExploreMore && (
               <section aria-labelledby="section-explore-more">
                 <div className="flex items-end justify-between gap-4 mb-4">
@@ -861,7 +926,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </section>
             )}
 
-            {/* 3. New Releases Carousel (Large Rounded Square Cards) */}
             {showNewReleases && newReleases.length > 0 && (
               <section aria-labelledby="section-new-releases">
                 <div className="flex items-end justify-between gap-4 mb-4">
@@ -899,7 +963,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </section>
             )}
 
-            {/* 4. Dedicated Language Hubs (Hindi Hits · Telugu & Tamil Latest · Punjabi Chartbusters · English Global · Gujarati & Regional) */}
             {showLanguageHubs && (
               <section aria-labelledby="section-language-hubs" className="space-y-6">
                 <div className="space-y-3">
@@ -917,7 +980,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Interactive Language Hub Selector */}
                   <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
                     {LANGUAGE_HUB_OPTIONS.map((hub) => {
                       const active = activeHubId === hub.id;
@@ -959,7 +1021,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   </div>
                 ) : activeHubData ? (
                   <div className="space-y-7">
-                    {/* Language Hub — Top Songs */}
                     {activeHubData.songs.length > 0 && (
                       <div>
                         <div className="flex items-end justify-between gap-4 mb-3.5">
@@ -1003,7 +1064,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       </div>
                     )}
 
-                    {/* Language Hub — Language-Specific Albums & Soundtracks */}
                     {activeHubData.albums.length > 0 && (
                       <div>
                         <div className="flex items-center justify-between gap-4 mb-3.5">
@@ -1049,7 +1109,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </section>
             )}
 
-            {/* 5. On Repeat */}
             {showPersonalHistory && onRepeatEntries.length > 0 && (
               <section aria-labelledby="section-on-repeat">
                 <div className="flex items-end justify-between gap-4 mb-4">
@@ -1081,7 +1140,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </section>
             )}
 
-            {/* 6. Jump Back In */}
             {showPersonalHistory && jumpBackInTracks.length > 0 && (
               <section aria-labelledby="section-jump-back-in">
                 <div className="flex items-end justify-between gap-4 mb-4">
@@ -1112,7 +1170,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </section>
             )}
 
-            {/* 7. Your Heavy Rotation */}
             {showPersonalHistory && heavyRotationTracks.length > 0 && (
               <section aria-labelledby="section-heavy-rotation">
                 <div className="flex items-end justify-between gap-4 mb-4">
@@ -1143,7 +1200,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </section>
             )}
 
-            {/* 8. Live Charts & Personalized Language Shelves */}
             {showCatalogShelves &&
               visibleCatalogSections.map((section) => (
                 <section key={section.id} aria-labelledby={`section-${section.id}`}>
@@ -1180,7 +1236,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </section>
               ))}
 
-            {/* 9. Popular Artists */}
             {(homeTab === 'all' || homeTab === 'music') && topFrequentArtists.length > 0 && (
               <section aria-labelledby="section-popular-artists">
                 <div className="flex items-end justify-between gap-4 mb-4">
