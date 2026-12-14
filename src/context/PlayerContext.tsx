@@ -360,7 +360,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [cancelAudioFade]
   );
 
-  // Switch to YouTube IFrame only if all proxied & direct <audio> streams fail
+  // Switch to YouTube IFrame only if all direct & proxied <audio> streams fail
   const fallbackToYoutubeIframe = useCallback(
     async (track: Track, explicitVideoId?: string) => {
       const audio = audioRef.current;
@@ -428,7 +428,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         };
       }
 
-      // Wrap direct CDN URLs through our Cloudflare Edge stream proxy first (bypasses ISP blocks & enables background Range streaming on Android Chrome & iOS Safari)
+      // Direct HTTPS CDN URL first (starts immediately in <audio> without proxy errors), followed by Cloudflare Edge proxy backups
       const directAudio =
         quality === 'saver'
           ? track.audioUrlSaver || track.audioUrl || track.audioUrlHigh
@@ -436,49 +436,47 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const safeDirect = upgradeToHttpsUrl(directAudio || '', true);
 
       if (safeDirect) {
-        const proxiedPrimary = wrapWithEdgeStreamProxy(safeDirect);
         const rawFallbacks = (track.fallbackAudioUrls || [])
           .map((u) => upgradeToHttpsUrl(u, true))
           .filter((u): u is string => Boolean(u));
 
         const orderedFallbacks: string[] = [];
         for (const u of rawFallbacks) {
-          const proxied = wrapWithEdgeStreamProxy(u);
-          if (proxied !== proxiedPrimary && !orderedFallbacks.includes(proxied)) {
-            orderedFallbacks.push(proxied);
+          if (u !== safeDirect && !orderedFallbacks.includes(u)) {
+            orderedFallbacks.push(u);
           }
         }
-        if (!orderedFallbacks.includes(safeDirect)) {
-          orderedFallbacks.push(safeDirect);
+        const proxiedDirect = wrapWithEdgeStreamProxy(safeDirect);
+        if (proxiedDirect !== safeDirect && !orderedFallbacks.includes(proxiedDirect)) {
+          orderedFallbacks.push(proxiedDirect);
         }
         for (const u of rawFallbacks) {
-          if (!orderedFallbacks.includes(u)) {
-            orderedFallbacks.push(u);
+          const proxied = wrapWithEdgeStreamProxy(u);
+          if (!orderedFallbacks.includes(proxied)) {
+            orderedFallbacks.push(proxied);
           }
         }
 
         return {
           playbackMode: 'audio',
-          url: proxiedPrimary,
+          url: safeDirect,
           fallbackUrls: orderedFallbacks,
           youtubeVideoId: track.videoId,
           qualityLabel: track.qualityLabel || '320kbps',
-          audioUrlHigh: proxiedPrimary,
-          audioUrlSaver: proxiedPrimary,
+          audioUrlHigh: safeDirect,
+          audioUrlSaver: safeDirect,
         };
       }
 
       const resolved = await resolvePlayableStream(track, quality);
       if (resolved.playbackMode === 'audio' && resolved.url && resolved.url.startsWith('https://')) {
-        const proxied = wrapWithEdgeStreamProxy(resolved.url);
-        const rest = [
-          ...(resolved.fallbackUrls || []).map(wrapWithEdgeStreamProxy),
-          resolved.url,
-          ...(resolved.fallbackUrls || []),
-        ].filter((u, idx, arr) => Boolean(u) && u !== proxied && arr.indexOf(u) === idx);
+        // Prefer direct https URL first if proxy URL was returned first
+        const allUrls = [resolved.url, ...(resolved.fallbackUrls || [])].filter(Boolean);
+        const directFirst = allUrls.find((u) => !u.includes('/api/stream?proxy=')) || allUrls[0];
+        const rest = allUrls.filter((u) => u !== directFirst);
         return {
           ...resolved,
-          url: proxied,
+          url: directFirst,
           fallbackUrls: rest,
         };
       }
@@ -646,11 +644,16 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   useEffect(() => {
-    const audio = new Audio();
+    const audio = document.createElement('audio');
+    audio.id = 'sonicwave-native-audio';
     audio.preload = 'auto';
     audio.setAttribute('playsinline', 'true');
     audio.setAttribute('webkit-playsinline', 'true');
+    audio.style.display = 'none';
     audio.volume = Math.min(1, Math.max(0, volumeRef.current));
+    if (document.body) {
+      document.body.appendChild(audio);
+    }
     audioRef.current = audio;
 
     const prefetcher = new Audio();
@@ -770,6 +773,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       cancelAudioFade();
       audio.pause();
       audio.src = '';
+      if (audio.parentNode) {
+        audio.parentNode.removeChild(audio);
+      }
       if (prefetchAudioRef.current) {
         prefetchAudioRef.current.src = '';
       }
@@ -1005,7 +1011,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       audio.playbackRate = playbackSpeedRef.current;
       audio.load();
 
-      // 6.5s Stall Watchdog: allow Edge proxy to buffer before considering fallback
       if (!currentTrack.isLocal) {
         audioStallTimerRef.current = window.setTimeout(() => {
           if (
@@ -1026,7 +1031,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
             void fallbackToYoutubeIframe(hydratedTrack, resolved.youtubeVideoId);
           }
-        }, 6500);
+        }, 4500);
       }
 
       try {
@@ -1489,7 +1494,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           quality === 'hires'
             ? track.audioUrlHigh || track.audioUrl
             : track.audioUrlSaver || track.audioUrl;
-        const nextUrl = rawUrl ? wrapWithEdgeStreamProxy(upgradeToHttpsUrl(rawUrl, true)) : '';
+        const nextUrl = rawUrl ? upgradeToHttpsUrl(rawUrl, true) : '';
 
         if (nextUrl && nextUrl !== audio.src) {
           audio.src = nextUrl;
@@ -1681,7 +1686,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       if (document.hidden) {
         if (!userPausedRef.current && activeEngineRef.current === 'audio' && audioRef.current) {
-          // Re-assert native <audio> playback if mobile Chrome/Safari briefly interrupted on lock/minimize
           if (audioRef.current.paused && audioRef.current.src) {
             void audioRef.current.play().catch(() => {});
           }
