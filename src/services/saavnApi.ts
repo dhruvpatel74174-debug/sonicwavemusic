@@ -299,25 +299,6 @@ const DERIVATIVE_KEYWORDS = [
   'ai cover',
 ];
 
-const COMPILATION_ALBUM_KEYWORDS = [
-  'winter vibes',
-  'viral songs',
-  'top hits 202',
-  'bollywood hits 202',
-  'best of 202',
-  'party hits',
-  'workout hits',
-  'romantic hits',
-  'evergreen',
-  'throwback',
-  'rewind',
-  'non stop',
-  'non-stop',
-  'jukebox',
-  'mashup',
-  'special 202',
-];
-
 const PIPED_MIRRORS = [
   'https://pipedapi.kavin.rocks',
   'https://pipedapi.adminforge.de',
@@ -858,23 +839,7 @@ export async function resolvePlayableStream(
       unavailableReason: 'Playback paused by Security Shield rate limiter',
     };
   }
-
-  const preferHigh = quality === 'hires';
-  const cacheKey = `${track.id}::${preferHigh ? 'high' : 'fast'}`;
-  const cached = resolvedAudioCache.get(cacheKey);
-  if (cached) {
-    const primaryUrl = preferHigh ? cached.audioUrlHigh : cached.audioUrlSaver;
-    return {
-      playbackMode: cached.playbackMode,
-      url: primaryUrl,
-      fallbackUrls: cached.fallbackUrls.filter((u) => u !== primaryUrl),
-      youtubeVideoId: cached.youtubeVideoId,
-      fallbackVideoIds: cached.fallbackVideoIds,
-      qualityLabel: cached.qualityLabel,
-      audioUrlHigh: cached.audioUrlHigh,
-      audioUrlSaver: cached.audioUrlSaver,
-    };
-  }
+  const preferHigh = quality !== 'saver';
 
   // 1. Local uploaded audio files
   if (track.isLocal && (track.audioUrlHigh || track.audioUrl || track.audioUrlSaver)) {
@@ -895,82 +860,8 @@ export async function resolvePlayableStream(
     }
   }
 
-  // 2. INSTANT FAST-START: Direct JioSaavn CDN audio stream (0.3s start, zero YouTube search latency!)
-  const directHigh = upgradeToHttpsUrl(track.audioUrlHigh || track.audioUrl || '');
-  const directSaver = upgradeToHttpsUrl(track.audioUrlSaver || track.audioUrl || track.audioUrlHigh || '');
-  const directPrimary = preferHigh ? directHigh : directSaver;
-
-  if (directPrimary && !isShortPreviewUrl(directPrimary)) {
-    const backups = [
-      ...(track.fallbackAudioUrls || []).map((u) => upgradeToHttpsUrl(u)),
-      directHigh,
-      directSaver,
-    ].filter((u, idx, arr) => Boolean(u) && !isShortPreviewUrl(u) && arr.indexOf(u) === idx);
-
-    resolvedAudioCache.set(cacheKey, {
-      playbackMode: 'audio',
-      audioUrlHigh: directHigh || directPrimary,
-      audioUrlSaver: directSaver || directPrimary,
-      fallbackUrls: backups,
-      youtubeVideoId: track.videoId,
-      qualityLabel: track.qualityLabel || '320kbps',
-    });
-
-    return {
-      playbackMode: 'audio',
-      url: directPrimary,
-      fallbackUrls: backups.filter((u) => u !== directPrimary),
-      youtubeVideoId: track.videoId,
-      qualityLabel: track.qualityLabel || '320kbps',
-      audioUrlHigh: directHigh || directPrimary,
-      audioUrlSaver: directSaver || directPrimary,
-    };
-  }
-
-  // 3. For iTunes / Deezer chart tracks without direct URL, try fast JioSaavn lookup first
-  if (!track.videoId && track.source !== 'youtube') {
-    const quickQuery = `${cleanOfficialTitle(track.title) || track.title} ${track.artists[0]?.name || ''}`.trim();
-    const saavnMatches = await searchJioSaavnSongs(quickQuery, 6, 1, false);
-    const bestSaavn = saavnMatches.find(
-      (s) =>
-        Boolean(s.audioUrl) &&
-        computeTitleSimilarity(track.title, s.title) >= 0.72
-    );
-    if (bestSaavn) {
-      const sHigh = upgradeToHttpsUrl(bestSaavn.audioUrlHigh || bestSaavn.audioUrl);
-      const sSaver = upgradeToHttpsUrl(bestSaavn.audioUrlSaver || bestSaavn.audioUrl);
-      const sPrimary = preferHigh ? sHigh : sSaver;
-      const backups = [sHigh, sSaver, ...(bestSaavn.fallbackAudioUrls || [])].filter(
-        (u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx
-      );
-      resolvedAudioCache.set(cacheKey, {
-        playbackMode: 'audio',
-        audioUrlHigh: sHigh || sPrimary,
-        audioUrlSaver: sSaver || sPrimary,
-        fallbackUrls: backups,
-        qualityLabel: bestSaavn.qualityLabel || '320kbps',
-      });
-      return {
-        playbackMode: 'audio',
-        url: sPrimary,
-        fallbackUrls: backups.filter((u) => u !== sPrimary),
-        qualityLabel: bestSaavn.qualityLabel || '320kbps',
-        audioUrlHigh: sHigh || sPrimary,
-        audioUrlSaver: sSaver || sPrimary,
-      };
-    }
-  }
-
-  // 4. Fallback to YouTube IFrame Player API
+  // 2. Reliable YouTube IFrame resolution (bypasses JioSaavn CDN ISP hangs)
   if (track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId)) {
-    resolvedAudioCache.set(cacheKey, {
-      playbackMode: 'youtube_iframe',
-      audioUrlHigh: '',
-      audioUrlSaver: '',
-      fallbackUrls: [],
-      youtubeVideoId: track.videoId,
-      qualityLabel: 'HQ Stream',
-    });
     return {
       playbackMode: 'youtube_iframe',
       url: '',
@@ -979,11 +870,22 @@ export async function resolvePlayableStream(
     };
   }
 
+  const cached = resolvedAudioCache.get(track.id);
+  if (cached?.youtubeVideoId) {
+    return {
+      playbackMode: 'youtube_iframe',
+      url: '',
+      youtubeVideoId: cached.youtubeVideoId,
+      fallbackVideoIds: cached.fallbackVideoIds,
+      qualityLabel: 'HQ Stream',
+    };
+  }
+
   const cleanQ = `${cleanOfficialTitle(track.title) || track.title} ${track.artists[0]?.name || ''}`.trim();
   const ytList = await searchYouTubeMusic(cleanQ);
   if (ytList.length > 0 && ytList[0].videoId) {
     const fallbackVids = ytList.slice(1, 5).map((t) => t.videoId!).filter(Boolean);
-    resolvedAudioCache.set(cacheKey, {
+    resolvedAudioCache.set(track.id, {
       playbackMode: 'youtube_iframe',
       audioUrlHigh: '',
       audioUrlSaver: '',
@@ -3298,110 +3200,38 @@ export async function fetchArtistAlbumsPage(
   };
 }
 
-export async function fetchNewReleases(selectedLanguages: MusicLanguage[]): Promise<Track[]> {
-  // Fetch genuine latest albums & Apple Music live charts instead of generic "2026" compilation playlists
-  const albumQueries = [
-    'Bollywood 2026',
-    'Hindi Movie 2026',
-    'Punjabi 2026',
-    'Tamil 2026',
-    'Telugu 2026',
-  ];
-
-  for (const lang of selectedLanguages.slice(0, 2)) {
-    const lower = lang.toLowerCase();
-    if (!['hindi', 'punjabi', 'english', 'tamil', 'telugu'].includes(lower)) {
-      albumQueries.unshift(`${lang} 2026`);
-    }
-  }
-
-  const [indiaChartRes, usChartRes, albumsRes, directSongsRes] = await Promise.allSettled([
+export async function fetchNewReleases(_selectedLanguages: MusicLanguage[]): Promise<Track[]> {
+  const [indiaRss, usRss, deezerGlobal] = await Promise.allSettled([
     fetchItunesRssChart('in'),
     fetchItunesRssChart('us'),
-    Promise.allSettled(albumQueries.slice(0, 4).map((q) => searchAlbums(q, 5))),
-    Promise.allSettled([
-      searchJioSaavnSongs('Bollywood 2026', 15, 1, true),
-      searchJioSaavnSongs('Punjabi 2026', 12, 1, true),
-    ]),
+    fetchDeezerGlobalChart(),
   ]);
 
   const seen = new Set<string>();
   const seenKeys = new Set<string>();
   const fresh: Track[] = [];
 
-  const isCompilationAlbum = (albumName: string): boolean => {
-    const lower = albumName.toLowerCase();
-    return COMPILATION_ALBUM_KEYWORDS.some((kw) => lower.includes(kw));
-  };
-
-  const pushFreshTrack = (track: Track, requireRecentYear = false) => {
+  const pushUnique = (track: Track) => {
     if (!track || seen.has(track.id)) return;
     const key = getTrackDedupeKey(track);
     if (key !== '::' && seenKeys.has(key)) return;
     if (DERIVATIVE_KEYWORDS.some((kw) => track.title.toLowerCase().includes(kw))) return;
-    if (isCompilationAlbum(track.album || '')) return;
-
-    const yr = Number(track.year || 0);
-    if (requireRecentYear && yr > 0 && yr < 2025) return;
-
     seen.add(track.id);
     if (key !== '::') seenKeys.add(key);
     fresh.push(track);
   };
 
-  // 1. Expand genuine 2025-2026 movie/single albums first
-  if (albumsRes.status === 'fulfilled') {
-    const candidateAlbums: AlbumSummary[] = [];
-    for (const batch of albumsRes.value) {
-      if (batch.status !== 'fulfilled') continue;
-      for (const alb of batch.value) {
-        const yr = Number(alb.year || 0);
-        if ((yr === 0 || yr >= 2025) && !isCompilationAlbum(alb.name)) {
-          candidateAlbums.push(alb);
-        }
-      }
-    }
-    const details = await Promise.allSettled(
-      candidateAlbums.slice(0, 6).map((alb) => fetchAlbumDetail(alb.id))
-    );
-    for (const det of details) {
-      if (det.status === 'fulfilled' && det.value?.tracks) {
-        for (const t of det.value.tracks.slice(0, 3)) {
-          pushFreshTrack(t, true);
-        }
-      }
-    }
+  if (indiaRss.status === 'fulfilled') {
+    indiaRss.value.forEach(pushUnique);
+  }
+  if (usRss.status === 'fulfilled') {
+    usRss.value.slice(0, 10).forEach(pushUnique);
+  }
+  if (deezerGlobal.status === 'fulfilled') {
+    deezerGlobal.value.slice(0, 10).forEach(pushUnique);
   }
 
-  // 2. Add genuine 2025-2026 JioSaavn tracks
-  if (directSongsRes.status === 'fulfilled') {
-    for (const batch of directSongsRes.value) {
-      if (batch.status !== 'fulfilled') continue;
-      for (const t of batch.value) {
-        pushFreshTrack(t, true);
-      }
-    }
-  }
-
-  // 3. Add live Apple Music India & Global top releases
-  if (indiaChartRes.status === 'fulfilled') {
-    for (const t of indiaChartRes.value.slice(0, 12)) {
-      pushFreshTrack(t, false);
-    }
-  }
-  if (usChartRes.status === 'fulfilled') {
-    for (const t of usChartRes.value.slice(0, 8)) {
-      pushFreshTrack(t, false);
-    }
-  }
-
-  fresh.sort((a, b) => {
-    const yearDiff = Number(b.year || 2025) - Number(a.year || 2025);
-    if (yearDiff !== 0) return yearDiff;
-    return (b.playCount || 0) - (a.playCount || 0);
-  });
-
-  return fresh.slice(0, 30);
+  return fresh.slice(0, 25);
 }
 
 function buildCleanTrackQueries(
