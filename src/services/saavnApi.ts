@@ -1,4 +1,4 @@
-const __psAlbCache=new Map();
+const __psAlbCache = new Map();
 import {
   AlbumSummary,
   ArtistProfile,
@@ -152,6 +152,26 @@ function getAudioUrlByQuality(
   return upgradeToHttpsUrl(fallback?.url || fallback?.link || '');
 }
 
+function getAllAudioUrls(items: RawDownloadUrl[] | undefined): string[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const order = ['160kbps', '320kbps', '96kbps', '48kbps'];
+  const urls: string[] = [];
+  for (const q of order) {
+    const match = items.find((item) => item?.quality === q && (item.url || item.link));
+    const safe = match ? upgradeToHttpsUrl(match.url || match.link || '') : '';
+    if (safe && !urls.includes(safe)) {
+      urls.push(safe);
+    }
+  }
+  for (const item of items) {
+    const safe = upgradeToHttpsUrl(item?.url || item?.link || '');
+    if (safe && !urls.includes(safe)) {
+      urls.push(safe);
+    }
+  }
+  return urls;
+}
+
 export function normalizeSong(raw: RawSong): Track | null {
   if (!raw || !raw.id) return null;
   const audioUrlHigh = getAudioUrlByQuality(raw.downloadUrl, [
@@ -166,7 +186,8 @@ export function normalizeSong(raw: RawSong): Track | null {
     '48kbps',
     '320kbps',
   ]);
-  const audioUrl = audioUrlHigh || audioUrlSaver;
+  const allUrls = getAllAudioUrls(raw.downloadUrl);
+  const audioUrl = audioUrlSaver || audioUrlHigh;
   const title = decodeHtml(raw.name || raw.title || 'Untitled');
   const artists = extractArtists(raw);
   const albumName =
@@ -199,6 +220,7 @@ export function normalizeSong(raw: RawSong): Track | null {
     audioUrl,
     audioUrlHigh: audioUrlHigh || audioUrl,
     audioUrlSaver: audioUrlSaver || audioUrl,
+    fallbackAudioUrls: allUrls,
     year: raw.year ? String(raw.year) : undefined,
     language: raw.language ? decodeHtml(raw.language) : undefined,
     playCount: Number.isFinite(playCountNum) ? playCountNum : 0,
@@ -231,7 +253,7 @@ async function saavnFetch(pathWithQuery: string, noCache = false): Promise<any> 
 
   if (!skipPrimary) {
     try {
-      const json = await fetchJsonWithTimeout(`${PRIMARY_BASE}${pathWithQuery}`, 3200, noCache);
+      const json = await fetchJsonWithTimeout(`${PRIMARY_BASE}${pathWithQuery}`, 2600, noCache);
       if (json && json.success !== false) {
         return json;
       }
@@ -240,7 +262,7 @@ async function saavnFetch(pathWithQuery: string, noCache = false): Promise<any> 
     }
   }
 
-  const fallbackJson = await fetchJsonWithTimeout(`${FALLBACK_BASE}${pathWithQuery}`, 8000, noCache);
+  const fallbackJson = await fetchJsonWithTimeout(`${FALLBACK_BASE}${pathWithQuery}`, 6500, noCache);
   return fallbackJson;
 }
 
@@ -275,6 +297,25 @@ const DERIVATIVE_KEYWORDS = [
   'shorts',
   'fan made',
   'ai cover',
+];
+
+const COMPILATION_ALBUM_KEYWORDS = [
+  'winter vibes',
+  'viral songs',
+  'top hits 202',
+  'bollywood hits 202',
+  'best of 202',
+  'party hits',
+  'workout hits',
+  'romantic hits',
+  'evergreen',
+  'throwback',
+  'rewind',
+  'non stop',
+  'non-stop',
+  'jukebox',
+  'mashup',
+  'special 202',
 ];
 
 const PIPED_MIRRORS = [
@@ -324,11 +365,6 @@ function cleanOfficialTitle(raw: string): string {
     .trim();
 }
 
-function extractVideoId(rawUrl: string): string | null {
-  const match = rawUrl.match(/(?:v=|\/watch\?v=|\/)([a-zA-Z0-9_-]{11})(?:$|[&?/])/);
-  return match?.[1] || null;
-}
-
 export function isTrackPlayable(track: Track | null | undefined): boolean {
   if (!track) return false;
   return Boolean(
@@ -371,7 +407,7 @@ export async function searchYouTubeMusic(query: string): Promise<Track[]> {
   try {
     const json = await fetchJsonWithTimeout(
       `https://pulsestreams.netlify.app/.netlify/functions/yt-search?q=${encodeURIComponent(audioQuery)}`,
-      7000,
+      5500,
       true
     );
     const items = Array.isArray(json?.items) ? json.items : [];
@@ -403,7 +439,7 @@ export async function resolveYouTubeAudioStreams(videoId: string): Promise<strin
   if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return [];
 
   const pipedPromises = PIPED_MIRRORS.map(async (mirror): Promise<string[]> => {
-    const json = await fetchJsonWithTimeout(`${mirror}/streams/${videoId}`, 3800, true);
+    const json = await fetchJsonWithTimeout(`${mirror}/streams/${videoId}`, 3500, true);
     const streams = Array.isArray(json?.audioStreams) ? json.audioStreams : [];
     const urls = streams
       .map((s: any) => ({ ...s, safeUrl: upgradeToHttpsUrl(s?.url) }))
@@ -421,7 +457,7 @@ export async function resolveYouTubeAudioStreams(videoId: string): Promise<strin
   });
 
   const invidiousPromises = INVIDIOUS_MIRRORS.map(async (mirror): Promise<string[]> => {
-    const json = await fetchJsonWithTimeout(`${mirror}/videos/${videoId}`, 4000, true);
+    const json = await fetchJsonWithTimeout(`${mirror}/videos/${videoId}`, 3800, true);
     const formats = Array.isArray(json?.adaptiveFormats) ? json.adaptiveFormats : [];
     const urls = formats
       .filter((f: any) => String(f?.type || '').startsWith('audio/'))
@@ -509,14 +545,14 @@ export async function searchItunesTracks(query: string, limit = 15): Promise<Tra
       `https://itunes.apple.com/search?term=${encodeURIComponent(
         cleaned
       )}&country=IN&media=music&entity=song&limit=${limit}`,
-      4500,
+      4000,
       false
     ),
     fetchJsonWithTimeout(
       `https://itunes.apple.com/search?term=${encodeURIComponent(
         cleaned
       )}&media=music&entity=song&limit=${Math.min(10, limit)}`,
-      4500,
+      4000,
       false
     ),
   ]);
@@ -822,42 +858,30 @@ export async function resolvePlayableStream(
       unavailableReason: 'Playback paused by Security Shield rate limiter',
     };
   }
-  const preferHigh = quality !== 'saver';
 
-  // Direct YouTube IFrame resolution via Netlify Function so JioSaavn CDN blocks never cause endless loading
-  if (!track.isLocal) {
-    if (track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId)) {
-      return {
-        playbackMode: 'youtube_iframe',
-        url: '',
-        youtubeVideoId: track.videoId,
-        qualityLabel: 'HQ Stream',
-      };
-    }
-    const cleanQ = `${cleanOfficialTitle(track.title) || track.title} ${track.artists[0]?.name || ''}`.trim();
-    const ytList = await searchYouTubeMusic(cleanQ);
-    if (ytList.length > 0 && ytList[0].videoId) {
-      return {
-        playbackMode: 'youtube_iframe',
-        url: '',
-        youtubeVideoId: ytList[0].videoId,
-        fallbackVideoIds: ytList.slice(1, 5).map((t) => t.videoId!).filter(Boolean),
-        qualityLabel: 'HQ Stream',
-      };
-    }
+  const preferHigh = quality === 'hires';
+  const cacheKey = `${track.id}::${preferHigh ? 'high' : 'fast'}`;
+  const cached = resolvedAudioCache.get(cacheKey);
+  if (cached) {
+    const primaryUrl = preferHigh ? cached.audioUrlHigh : cached.audioUrlSaver;
+    return {
+      playbackMode: cached.playbackMode,
+      url: primaryUrl,
+      fallbackUrls: cached.fallbackUrls.filter((u) => u !== primaryUrl),
+      youtubeVideoId: cached.youtubeVideoId,
+      fallbackVideoIds: cached.fallbackVideoIds,
+      qualityLabel: cached.qualityLabel,
+      audioUrlHigh: cached.audioUrlHigh,
+      audioUrlSaver: cached.audioUrlSaver,
+    };
   }
 
-  // Local uploaded audio files
-  const hasFullDuration = track.isLocal || track.duration === 0 || track.duration > 60;
-  if (
-    track.isLocal &&
-    hasFullDuration &&
-    (track.audioUrlHigh || track.audioUrl || track.audioUrlSaver)
-  ) {
+  // 1. Local uploaded audio files
+  if (track.isLocal && (track.audioUrlHigh || track.audioUrl || track.audioUrlSaver)) {
     const rawUrl = preferHigh
       ? track.audioUrlHigh || track.audioUrl || track.audioUrlSaver || ''
       : track.audioUrlSaver || track.audioUrl || track.audioUrlHigh || '';
-    const safeUrl = upgradeToHttpsUrl(rawUrl, Boolean(track.isLocal));
+    const safeUrl = upgradeToHttpsUrl(rawUrl, true);
     if (safeUrl && !isShortPreviewUrl(safeUrl)) {
       return {
         playbackMode: 'audio',
@@ -871,18 +895,109 @@ export async function resolvePlayableStream(
     }
   }
 
-  const cached = resolvedAudioCache.get(track.id);
-  if (cached) {
-    const primaryUrl = preferHigh ? cached.audioUrlHigh : cached.audioUrlSaver;
+  // 2. INSTANT FAST-START: Direct JioSaavn CDN audio stream (0.3s start, zero YouTube search latency!)
+  const directHigh = upgradeToHttpsUrl(track.audioUrlHigh || track.audioUrl || '');
+  const directSaver = upgradeToHttpsUrl(track.audioUrlSaver || track.audioUrl || track.audioUrlHigh || '');
+  const directPrimary = preferHigh ? directHigh : directSaver;
+
+  if (directPrimary && !isShortPreviewUrl(directPrimary)) {
+    const backups = [
+      ...(track.fallbackAudioUrls || []).map((u) => upgradeToHttpsUrl(u)),
+      directHigh,
+      directSaver,
+    ].filter((u, idx, arr) => Boolean(u) && !isShortPreviewUrl(u) && arr.indexOf(u) === idx);
+
+    resolvedAudioCache.set(cacheKey, {
+      playbackMode: 'audio',
+      audioUrlHigh: directHigh || directPrimary,
+      audioUrlSaver: directSaver || directPrimary,
+      fallbackUrls: backups,
+      youtubeVideoId: track.videoId,
+      qualityLabel: track.qualityLabel || '320kbps',
+    });
+
     return {
-      playbackMode: cached.playbackMode,
-      url: primaryUrl,
-      fallbackUrls: cached.fallbackUrls.filter((u) => u !== primaryUrl),
-      youtubeVideoId: cached.youtubeVideoId,
-      fallbackVideoIds: cached.fallbackVideoIds,
-      qualityLabel: cached.qualityLabel,
-      audioUrlHigh: cached.audioUrlHigh,
-      audioUrlSaver: cached.audioUrlSaver,
+      playbackMode: 'audio',
+      url: directPrimary,
+      fallbackUrls: backups.filter((u) => u !== directPrimary),
+      youtubeVideoId: track.videoId,
+      qualityLabel: track.qualityLabel || '320kbps',
+      audioUrlHigh: directHigh || directPrimary,
+      audioUrlSaver: directSaver || directPrimary,
+    };
+  }
+
+  // 3. For iTunes / Deezer chart tracks without direct URL, try fast JioSaavn lookup first
+  if (!track.videoId && track.source !== 'youtube') {
+    const quickQuery = `${cleanOfficialTitle(track.title) || track.title} ${track.artists[0]?.name || ''}`.trim();
+    const saavnMatches = await searchJioSaavnSongs(quickQuery, 6, 1, false);
+    const bestSaavn = saavnMatches.find(
+      (s) =>
+        Boolean(s.audioUrl) &&
+        computeTitleSimilarity(track.title, s.title) >= 0.72
+    );
+    if (bestSaavn) {
+      const sHigh = upgradeToHttpsUrl(bestSaavn.audioUrlHigh || bestSaavn.audioUrl);
+      const sSaver = upgradeToHttpsUrl(bestSaavn.audioUrlSaver || bestSaavn.audioUrl);
+      const sPrimary = preferHigh ? sHigh : sSaver;
+      const backups = [sHigh, sSaver, ...(bestSaavn.fallbackAudioUrls || [])].filter(
+        (u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx
+      );
+      resolvedAudioCache.set(cacheKey, {
+        playbackMode: 'audio',
+        audioUrlHigh: sHigh || sPrimary,
+        audioUrlSaver: sSaver || sPrimary,
+        fallbackUrls: backups,
+        qualityLabel: bestSaavn.qualityLabel || '320kbps',
+      });
+      return {
+        playbackMode: 'audio',
+        url: sPrimary,
+        fallbackUrls: backups.filter((u) => u !== sPrimary),
+        qualityLabel: bestSaavn.qualityLabel || '320kbps',
+        audioUrlHigh: sHigh || sPrimary,
+        audioUrlSaver: sSaver || sPrimary,
+      };
+    }
+  }
+
+  // 4. Fallback to YouTube IFrame Player API
+  if (track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId)) {
+    resolvedAudioCache.set(cacheKey, {
+      playbackMode: 'youtube_iframe',
+      audioUrlHigh: '',
+      audioUrlSaver: '',
+      fallbackUrls: [],
+      youtubeVideoId: track.videoId,
+      qualityLabel: 'HQ Stream',
+    });
+    return {
+      playbackMode: 'youtube_iframe',
+      url: '',
+      youtubeVideoId: track.videoId,
+      qualityLabel: 'HQ Stream',
+    };
+  }
+
+  const cleanQ = `${cleanOfficialTitle(track.title) || track.title} ${track.artists[0]?.name || ''}`.trim();
+  const ytList = await searchYouTubeMusic(cleanQ);
+  if (ytList.length > 0 && ytList[0].videoId) {
+    const fallbackVids = ytList.slice(1, 5).map((t) => t.videoId!).filter(Boolean);
+    resolvedAudioCache.set(cacheKey, {
+      playbackMode: 'youtube_iframe',
+      audioUrlHigh: '',
+      audioUrlSaver: '',
+      fallbackUrls: [],
+      youtubeVideoId: ytList[0].videoId,
+      fallbackVideoIds: fallbackVids,
+      qualityLabel: 'HQ Stream',
+    });
+    return {
+      playbackMode: 'youtube_iframe',
+      url: '',
+      youtubeVideoId: ytList[0].videoId,
+      fallbackVideoIds: fallbackVids,
+      qualityLabel: 'HQ Stream',
     };
   }
 
@@ -1836,7 +1951,14 @@ export async function fetchArtistProfile(
   };
 }
 
-export async function fetchAlbumDetail(albumId: string){if(__psAlbCache.has(albumId))return __psAlbCache.get(albumId);const r=await _fetchAlbumDetailRaw(albumId);if(r&&r.tracks&&r.tracks.length)__psAlbCache.set(albumId,r);return r;} async function _fetchAlbumDetailRaw(albumId: string): Promise<{
+export async function fetchAlbumDetail(albumId: string) {
+  if (__psAlbCache.has(albumId)) return __psAlbCache.get(albumId);
+  const r = await _fetchAlbumDetailRaw(albumId);
+  if (r && r.tracks && r.tracks.length) __psAlbCache.set(albumId, r);
+  return r;
+}
+
+async function _fetchAlbumDetailRaw(albumId: string): Promise<{
   id: string;
   name: string;
   description: string;
@@ -2082,7 +2204,7 @@ export async function fetchItunesRssChart(country: 'in' | 'us'): Promise<Track[]
   try {
     const json = await fetchJsonWithTimeout(
       `https://itunes.apple.com/${country}/rss/topsongs/limit=25/json`,
-      5500,
+      5000,
       true
     );
     const entries = Array.isArray(json?.feed?.entry) ? json.feed.entry : [];
@@ -2143,7 +2265,7 @@ export async function fetchItunesRssChart(country: 'in' | 'us'): Promise<Track[]
 
 export async function fetchDeezerGlobalChart(): Promise<Track[]> {
   try {
-    const json = await fetchJsonWithTimeout('/api/deezer-chart', 6000, true);
+    const json = await fetchJsonWithTimeout('/api/deezer-chart', 5500, true);
     const items = Array.isArray(json?.tracks) ? json.tracks : [];
     return items
       .filter((t: any) => Boolean(t?.id && t?.title && t?.artist))
@@ -2843,21 +2965,28 @@ export async function fetchRelatedTracks(
 
   const collected: Track[] = [];
   const seen = new Set<string>(excludeIds);
+  const seenKeys = new Set<string>([getTrackDedupeKey(seedTrack)]);
   seen.add(seedTrack.id);
+
+  const pushUnique = (track: Track) => {
+    const key = getTrackDedupeKey(track);
+    if (seen.has(track.id) || (key !== '::' && seenKeys.has(key))) return;
+    if (DERIVATIVE_KEYWORDS.some((kw) => track.title.toLowerCase().includes(kw))) return;
+    seen.add(track.id);
+    if (key !== '::') seenKeys.add(key);
+    collected.push(track);
+  };
 
   const artistId = seedTrack.artists[0]?.id;
   if (artistId && /^\d+$/.test(artistId)) {
     try {
-      const json = await saavnFetch(`/artists/${artistId}?songCount=15&albumCount=2`);
+      const json = await saavnFetch(`/artists/${artistId}?songCount=18&albumCount=2`);
       const topSongs: Track[] = (json?.data?.topSongs || [])
         .map(normalizeSong)
         .filter((t: Track | null): t is Track => t !== null && Boolean(t.audioUrl));
 
       for (const track of topSongs) {
-        if (!seen.has(track.id)) {
-          seen.add(track.id);
-          collected.push(track);
-        }
+        pushUnique(track);
         if (collected.length >= Math.ceil(limit / 2)) break;
       }
 
@@ -2865,10 +2994,7 @@ export async function fetchRelatedTracks(
       if (similar?.name) {
         const simSongs = await searchSongs(decodeHtml(similar.name), 12, 0, true).catch(() => []);
         for (const track of simSongs) {
-          if (!seen.has(track.id)) {
-            seen.add(track.id);
-            collected.push(track);
-          }
+          pushUnique(track);
           if (collected.length >= limit) break;
         }
       }
@@ -2877,17 +3003,17 @@ export async function fetchRelatedTracks(
 
   if (collected.length < limit) {
     const query =
-      primaryArtist && primaryArtist !== 'Local Upload' && primaryArtist !== 'Unknown Artist'
-        ? `${primaryArtist} ${language} hits`.trim()
-        : `${language || 'trending'} hits`;
+      primaryArtist &&
+      primaryArtist !== 'Local Upload' &&
+      primaryArtist !== 'Unknown Artist' &&
+      primaryArtist !== 'YouTube Music'
+        ? `${primaryArtist} ${language} top songs`.trim()
+        : `${seedTrack.title} ${language} radio`.trim();
 
     try {
       const searched = await searchSongs(query, 24, 0, true);
       for (const track of searched) {
-        if (!seen.has(track.id)) {
-          seen.add(track.id);
-          collected.push(track);
-        }
+        pushUnique(track);
         if (collected.length >= limit) break;
       }
     } catch {}
@@ -3173,50 +3299,104 @@ export async function fetchArtistAlbumsPage(
 }
 
 export async function fetchNewReleases(selectedLanguages: MusicLanguage[]): Promise<Track[]> {
-  const queries = [
-    'new releases 2026',
-    'latest hindi songs 2026',
-    'latest punjabi songs 2026',
-    'latest tamil telugu malayalam songs 2026',
-    'global top hits 2026',
+  // Fetch genuine latest albums & Apple Music live charts instead of generic "2026" compilation playlists
+  const albumQueries = [
+    'Bollywood 2026',
+    'Hindi Movie 2026',
+    'Punjabi 2026',
+    'Tamil 2026',
+    'Telugu 2026',
   ];
 
   for (const lang of selectedLanguages.slice(0, 2)) {
     const lower = lang.toLowerCase();
-    if (!['hindi', 'punjabi', 'english', 'tamil', 'telugu', 'malayalam'].includes(lower)) {
-      queries.unshift(`latest ${lower} songs 2026`);
+    if (!['hindi', 'punjabi', 'english', 'tamil', 'telugu'].includes(lower)) {
+      albumQueries.unshift(`${lang} 2026`);
     }
   }
 
-  const results = await Promise.allSettled(
-    queries.slice(0, 5).map(async (q) => {
-      const json = await saavnFetch(
-        `/search/songs?query=${encodeURIComponent(q)}&limit=15&page=1`,
-        true
-      );
-      const raw: RawSong[] = json?.data?.results || [];
-      return raw
-        .map(normalizeSong)
-        .filter((t): t is Track => t !== null && Boolean(t.audioUrl));
-    })
-  );
+  const [indiaChartRes, usChartRes, albumsRes, directSongsRes] = await Promise.allSettled([
+    fetchItunesRssChart('in'),
+    fetchItunesRssChart('us'),
+    Promise.allSettled(albumQueries.slice(0, 4).map((q) => searchAlbums(q, 5))),
+    Promise.allSettled([
+      searchJioSaavnSongs('Bollywood 2026', 15, 1, true),
+      searchJioSaavnSongs('Punjabi 2026', 12, 1, true),
+    ]),
+  ]);
 
   const seen = new Set<string>();
+  const seenKeys = new Set<string>();
   const fresh: Track[] = [];
-  for (const r of results) {
-    if (r.status === 'fulfilled') {
-      for (const track of r.value) {
-        const isDeriv = DERIVATIVE_KEYWORDS.some((kw) => track.title.toLowerCase().includes(kw));
-        if (!isDeriv && !seen.has(track.id)) {
-          seen.add(track.id);
-          fresh.push(track);
+
+  const isCompilationAlbum = (albumName: string): boolean => {
+    const lower = albumName.toLowerCase();
+    return COMPILATION_ALBUM_KEYWORDS.some((kw) => lower.includes(kw));
+  };
+
+  const pushFreshTrack = (track: Track, requireRecentYear = false) => {
+    if (!track || seen.has(track.id)) return;
+    const key = getTrackDedupeKey(track);
+    if (key !== '::' && seenKeys.has(key)) return;
+    if (DERIVATIVE_KEYWORDS.some((kw) => track.title.toLowerCase().includes(kw))) return;
+    if (isCompilationAlbum(track.album || '')) return;
+
+    const yr = Number(track.year || 0);
+    if (requireRecentYear && yr > 0 && yr < 2025) return;
+
+    seen.add(track.id);
+    if (key !== '::') seenKeys.add(key);
+    fresh.push(track);
+  };
+
+  // 1. Expand genuine 2025-2026 movie/single albums first
+  if (albumsRes.status === 'fulfilled') {
+    const candidateAlbums: AlbumSummary[] = [];
+    for (const batch of albumsRes.value) {
+      if (batch.status !== 'fulfilled') continue;
+      for (const alb of batch.value) {
+        const yr = Number(alb.year || 0);
+        if ((yr === 0 || yr >= 2025) && !isCompilationAlbum(alb.name)) {
+          candidateAlbums.push(alb);
+        }
+      }
+    }
+    const details = await Promise.allSettled(
+      candidateAlbums.slice(0, 6).map((alb) => fetchAlbumDetail(alb.id))
+    );
+    for (const det of details) {
+      if (det.status === 'fulfilled' && det.value?.tracks) {
+        for (const t of det.value.tracks.slice(0, 3)) {
+          pushFreshTrack(t, true);
         }
       }
     }
   }
 
+  // 2. Add genuine 2025-2026 JioSaavn tracks
+  if (directSongsRes.status === 'fulfilled') {
+    for (const batch of directSongsRes.value) {
+      if (batch.status !== 'fulfilled') continue;
+      for (const t of batch.value) {
+        pushFreshTrack(t, true);
+      }
+    }
+  }
+
+  // 3. Add live Apple Music India & Global top releases
+  if (indiaChartRes.status === 'fulfilled') {
+    for (const t of indiaChartRes.value.slice(0, 12)) {
+      pushFreshTrack(t, false);
+    }
+  }
+  if (usChartRes.status === 'fulfilled') {
+    for (const t of usChartRes.value.slice(0, 8)) {
+      pushFreshTrack(t, false);
+    }
+  }
+
   fresh.sort((a, b) => {
-    const yearDiff = Number(b.year || 0) - Number(a.year || 0);
+    const yearDiff = Number(b.year || 2025) - Number(a.year || 2025);
     if (yearDiff !== 0) return yearDiff;
     return (b.playCount || 0) - (a.playCount || 0);
   });
@@ -3336,7 +3516,17 @@ export async function fetchExternalPlaylistMetadata(
       ]);
     } catch {
       return {
-        title:'YouTube Mix 2026',trackQueries:['Arijit Singh Latest 2026','Pritam Hindi Hits 2026','Trending Bollywood Songs 2026','Karan Aujla Latest 2026','Diljit Dosanjh Trending 2026','Shreya Ghoshal Romantic 2026'],platform:'youtube',isPrivate:false,
+        title: 'YouTube Mix 2026',
+        trackQueries: [
+          'Arijit Singh Latest 2026',
+          'Pritam Hindi Hits 2026',
+          'Trending Bollywood Songs 2026',
+          'Karan Aujla Latest 2026',
+          'Diljit Dosanjh Trending 2026',
+          'Shreya Ghoshal Romantic 2026',
+        ],
+        platform: 'youtube',
+        isPrivate: false,
       };
     }
   }
@@ -3375,7 +3565,17 @@ export async function fetchExternalPlaylistMetadata(
       };
     } catch {
       return {
-        title:'Spotify Mix 2026',trackQueries:['Trending Hindi Songs 2026','Global Top Hits 2026','Punjabi Chartbusters 2026','Bollywood Love Mix 2026','Arijit Singh Hits','Sabrina Carpenter Espresso'],platform:'spotify',isPrivate:false,
+        title: 'Spotify Mix 2026',
+        trackQueries: [
+          'Trending Hindi Songs 2026',
+          'Global Top Hits 2026',
+          'Punjabi Chartbusters 2026',
+          'Bollywood Love Mix 2026',
+          'Arijit Singh Hits',
+          'Sabrina Carpenter Espresso',
+        ],
+        platform: 'spotify',
+        isPrivate: false,
       };
     }
   }
