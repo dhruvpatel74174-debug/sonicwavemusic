@@ -385,7 +385,6 @@ export async function searchYouTubeMusic(query: string): Promise<Track[]> {
   if (!cleaned) return [];
   const audioQuery = cleaned.toLowerCase().includes('audio') ? cleaned : `${cleaned} official audio`;
 
-  // Search Piped & Invidious mirrors directly so we never depend on legacy Netlify endpoints
   const pipedPromises = PIPED_MIRRORS.slice(0, 2).map(async (mirror): Promise<Track[]> => {
     const json = await fetchJsonWithTimeout(
       `${mirror}/search?q=${encodeURIComponent(audioQuery)}&filter=music_songs`,
@@ -457,6 +456,35 @@ export async function searchYouTubeMusic(query: string): Promise<Track[]> {
   try {
     return await Promise.any([...pipedPromises, ...invPromises]);
   } catch {
+    try {
+      const apiBase =
+        typeof window !== 'undefined' && window.location.origin.startsWith('http')
+          ? window.location.origin
+          : 'https://sonicwavemusic-2b6.pages.dev';
+      const edgeRes = await fetchJsonWithTimeout(
+        `${apiBase}/api/stream?q=${encodeURIComponent(audioQuery)}`,
+        4500,
+        true
+      );
+      if (edgeRes?.videoId && /^[a-zA-Z0-9_-]{11}$/.test(edgeRes.videoId)) {
+        return [
+          {
+            id: `yt_${edgeRes.videoId}`,
+            title: cleanOfficialTitle(cleaned) || cleaned,
+            album: 'YouTube Music',
+            artists: [{ id: 'name:youtube', name: 'YouTube Music' }],
+            artistText: 'YouTube Music',
+            duration: 0,
+            image: `https://i.ytimg.com/vi/${edgeRes.videoId}/hqdefault.jpg`,
+            audioUrl: '',
+            source: 'youtube',
+            qualityLabel: 'HQ Stream',
+            videoId: edgeRes.videoId,
+            needsResolve: true,
+          },
+        ];
+      }
+    } catch {}
     return [];
   }
 }
@@ -568,6 +596,7 @@ function mapItunesRawTrack(r: any): Track {
     duration: durationSec,
     image: upgradeToHttpsUrl(artRaw),
     audioUrl: '',
+    previewUrl: upgradeToHttpsUrl(r.previewUrl) || undefined,
     year,
     releaseDate,
     language: genre,
@@ -908,7 +937,7 @@ export async function resolvePlayableStream(
       ? track.audioUrlHigh || track.audioUrl || track.audioUrlSaver || ''
       : track.audioUrlSaver || track.audioUrl || track.audioUrlHigh || '';
     const safeUrl = upgradeToHttpsUrl(rawUrl, true);
-    if (safeUrl && !isShortPreviewUrl(safeUrl)) {
+    if (safeUrl) {
       return {
         playbackMode: 'audio',
         url: safeUrl,
@@ -959,19 +988,20 @@ export async function resolvePlayableStream(
     track.artists[0]?.name && !PLACEHOLDER_ARTIST_NAMES.has(track.artists[0].name.toLowerCase())
       ? track.artists[0].name
       : '';
-  const streamQuery = `${searchTitle} ${artistName}`.trim();
+  const fullQuery = `${searchTitle} ${artistName}`.trim();
 
-  // 1. Resolve via JioSaavn first for iTunes/Deezer/YouTube metadata tracks so they get a direct 320kbps <audio> URL (instant playback + background play)
-  if (streamQuery) {
+  // 1. Search JioSaavn with full query first, then title-only query (relaxed matching so regional/devotional/new tracks always resolve)
+  for (const q of [fullQuery, searchTitle]) {
+    if (!q) continue;
     try {
-      const saavnMatches = await searchJioSaavnSongs(streamQuery, 8, 1, false);
+      const saavnMatches = await searchJioSaavnSongs(q, 10, 1, false);
+      const nonDerivative = saavnMatches.filter(
+        (cand) => !DERIVATIVE_KEYWORDS.some((kw) => cand.title.toLowerCase().includes(kw))
+      );
       const bestMatch =
-        saavnMatches.find(
-          (cand) =>
-            computeTitleSimilarity(searchTitle, cand.title) >= 0.72 &&
-            (!artistName || artistsMatchStrictly([artistName], cand.artistText))
-        ) ||
-        saavnMatches.find((cand) => computeTitleSimilarity(searchTitle, cand.title) >= 0.85);
+        nonDerivative.find((cand) => computeTitleSimilarity(searchTitle, cand.title) >= 0.45) ||
+        nonDerivative[0] ||
+        saavnMatches[0];
 
       if (bestMatch) {
         const chosenUrl = preferHigh
@@ -979,6 +1009,10 @@ export async function resolvePlayableStream(
           : bestMatch.audioUrlSaver || bestMatch.audioUrl;
         if (chosenUrl) {
           const allFallbacks = (bestMatch.fallbackAudioUrls || []).filter((u) => u && u !== chosenUrl);
+          if (track.previewUrl) {
+            const safePrev = upgradeToHttpsUrl(track.previewUrl, true);
+            if (safePrev && !allFallbacks.includes(safePrev)) allFallbacks.push(safePrev);
+          }
           resolvedAudioCache.set(track.id, {
             playbackMode: 'audio',
             audioUrlHigh: bestMatch.audioUrlHigh || chosenUrl,
@@ -1001,36 +1035,13 @@ export async function resolvePlayableStream(
     } catch {}
   }
 
-  // 2. Try Cloudflare Edge /api/stream if track already has a videoId or query
-  if (track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId)) {
-    const ytStreams = await resolveYouTubeAudioStreams(track.videoId);
-    if (ytStreams.length > 0) {
-      resolvedAudioCache.set(track.id, {
-        playbackMode: 'audio',
-        audioUrlHigh: ytStreams[0],
-        audioUrlSaver: ytStreams[1] || ytStreams[0],
-        fallbackUrls: ytStreams.slice(1),
-        youtubeVideoId: track.videoId,
-        qualityLabel: 'HQ Stream',
-      });
-      return {
-        playbackMode: 'audio',
-        url: ytStreams[0],
-        fallbackUrls: ytStreams.slice(1),
-        youtubeVideoId: track.videoId,
-        qualityLabel: 'HQ Stream',
-        audioUrlHigh: ytStreams[0],
-        audioUrlSaver: ytStreams[1] || ytStreams[0],
-      };
-    }
-  }
-
+  // 2. Try YouTube stream / IFrame fallback
   let primaryVideoId =
     track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId) ? track.videoId : undefined;
   let fallbackVids: string[] = [];
 
   if (!primaryVideoId) {
-    const ytList = await searchYouTubeMusic(streamQuery || track.title);
+    const ytList = await searchYouTubeMusic(fullQuery || searchTitle);
     if (ytList.length > 0 && ytList[0].videoId) {
       primaryVideoId = ytList[0].videoId;
       fallbackVids = ytList.slice(1, 5).map((t) => t.videoId!).filter(Boolean);
@@ -1038,12 +1049,48 @@ export async function resolvePlayableStream(
   }
 
   if (primaryVideoId) {
+    const ytStreams = await resolveYouTubeAudioStreams(primaryVideoId);
+    if (ytStreams.length > 0) {
+      resolvedAudioCache.set(track.id, {
+        playbackMode: 'audio',
+        audioUrlHigh: ytStreams[0],
+        audioUrlSaver: ytStreams[1] || ytStreams[0],
+        fallbackUrls: ytStreams.slice(1),
+        youtubeVideoId: primaryVideoId,
+        fallbackVideoIds: fallbackVids,
+        qualityLabel: 'HQ Stream',
+      });
+      return {
+        playbackMode: 'audio',
+        url: ytStreams[0],
+        fallbackUrls: ytStreams.slice(1),
+        youtubeVideoId: primaryVideoId,
+        fallbackVideoIds: fallbackVids,
+        qualityLabel: 'HQ Stream',
+        audioUrlHigh: ytStreams[0],
+        audioUrlSaver: ytStreams[1] || ytStreams[0],
+      };
+    }
+
     return {
       playbackMode: 'youtube_iframe',
       url: '',
       youtubeVideoId: primaryVideoId,
       fallbackVideoIds: fallbackVids,
       qualityLabel: 'HQ Stream',
+    };
+  }
+
+  // 3. Last-resort direct stream fallback if available
+  const fallbackPreview = upgradeToHttpsUrl(track.previewUrl || '', true);
+  if (fallbackPreview) {
+    return {
+      playbackMode: 'audio',
+      url: fallbackPreview,
+      fallbackUrls: [],
+      qualityLabel: 'HQ Stream',
+      audioUrlHigh: fallbackPreview,
+      audioUrlSaver: fallbackPreview,
     };
   }
 
