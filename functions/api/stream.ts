@@ -12,12 +12,14 @@ const PIPED_INSTANCES = [
   'https://pipedapi.adminforge.de',
   'https://pipedapi.r4fo.com',
   'https://pipedapi.leptons.xyz',
+  'https://api.piped.private.coffee',
 ];
 
 const INVIDIOUS_INSTANCES = [
   'https://inv.nadeko.net',
   'https://invidious.nerdvpn.de',
   'https://iv.ggtyler.dev',
+  'https://invidious.privacyredirect.com',
 ];
 
 const NON_MUSIC_NOISE_RE =
@@ -94,35 +96,47 @@ function extractBalancedJson(source: string, marker: string): any | null {
 async function searchJioSaavnDirectEdge(query: string): Promise<string[]> {
   const urls: string[] = [];
   const bases = ['https://saavn.sumit.co/api', 'https://saavn.dev/api'];
+  const cleanQ = query
+    .replace(/\(from\s+["'“”]?.*?["'“”]?\)/gi, ' ')
+    .replace(/\(feat\..*?\)|\[feat\..*?\]/gi, ' ')
+    .replace(/\(.*?\)|\[.*?\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 
-  for (const base of bases) {
-    try {
-      const res = await fetchWithTimeout(
-        `${base}/search/songs?query=${encodeURIComponent(query)}&limit=5&page=1`,
-        {
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-            Accept: 'application/json',
+  const queries = Array.from(new Set([cleanQ, cleanQ.split(' ').slice(0, 3).join(' ')])).filter(
+    (q) => q.length >= 2
+  );
+
+  for (const q of queries) {
+    for (const base of bases) {
+      try {
+        const res = await fetchWithTimeout(
+          `${base}/search/songs?query=${encodeURIComponent(q)}&limit=6&page=1`,
+          {
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+              Accept: 'application/json',
+            },
           },
-        },
-        4500
-      );
-      if (!res.ok) continue;
-      const data: any = await res.json();
-      const results = Array.isArray(data?.data?.results) ? data.data.results : [];
-      for (const song of results.slice(0, 3)) {
-        const downloads = Array.isArray(song?.downloadUrl) ? song.downloadUrl : [];
-        for (const q of ['160kbps', '320kbps', '96kbps']) {
-          const hit = downloads.find((d: any) => d?.quality === q && (d?.url || d?.link));
-          const raw = String(hit?.url || hit?.link || '').replace(/^http:\/\//i, 'https://');
-          if (raw && raw.startsWith('https://') && !urls.includes(raw)) {
-            urls.push(raw);
+          4500
+        );
+        if (!res.ok) continue;
+        const data: any = await res.json();
+        const results = Array.isArray(data?.data?.results) ? data.data.results : [];
+        for (const song of results.slice(0, 3)) {
+          const downloads = Array.isArray(song?.downloadUrl) ? song.downloadUrl : [];
+          for (const qual of ['160kbps', '320kbps', '96kbps']) {
+            const hit = downloads.find((d: any) => d?.quality === qual && (d?.url || d?.link));
+            const raw = String(hit?.url || hit?.link || '').replace(/^http:\/\//i, 'https://');
+            if (raw && raw.startsWith('https://') && !urls.includes(raw)) {
+              urls.push(raw);
+            }
           }
         }
-      }
-      if (urls.length > 0) return urls;
-    } catch {}
+        if (urls.length > 0) return urls;
+      } catch {}
+    }
   }
 
   return urls;
@@ -213,19 +227,53 @@ async function searchMusicTracksServerSide(rawQuery: string, limit = 12): Promis
   }
 }
 
-async function resolveFromInnerTube(videoId: string): Promise<string[]> {
+async function resolveFromCobaltAndMirrors(videoId: string): Promise<string[]> {
+  const urls: string[] = [];
+
+  // 1. Try Cobalt public API instances for direct progressive MP3/M4A stream
+  const cobaltInstances = ['https://api.cobalt.tools', 'https://cobalt-api.kwiatekmiki.com'];
+  for (const base of cobaltInstances) {
+    try {
+      const res = await fetchWithTimeout(
+        `${base}/`,
+        {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            url: `https://www.youtube.com/watch?v=${videoId}`,
+            downloadMode: 'audio',
+            audioFormat: 'mp3',
+            audioBitrate: '128',
+          }),
+        },
+        4500
+      );
+      if (res.ok) {
+        const data: any = await res.json();
+        if (typeof data?.url === 'string' && data.url.startsWith('http')) {
+          urls.push(data.url);
+          return urls;
+        }
+      }
+    } catch {}
+  }
+
+  // 2. Try YouTube InnerTube clients (ANDROID_VR, IOS, TVHTML5)
   const clients = [
     {
       clientName: 'ANDROID_VR',
-      clientVersion: '1.56.21',
+      clientVersion: '1.60.19',
       userAgent:
-        'com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 12; en_US; Quest 3; Build/SQ3A.220605.009.A1) gzip',
+        'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
     },
     {
       clientName: 'IOS',
-      clientVersion: '19.29.1',
+      clientVersion: '19.45.4',
       userAgent:
-        'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)',
+        'com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)',
     },
     {
       clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
@@ -285,39 +333,36 @@ async function resolveFromInnerTube(videoId: string): Promise<string[]> {
         });
 
       if (audioFormats.length > 0) {
-        return audioFormats.slice(0, 2).map((f: any) => String(f.url));
+        for (const f of audioFormats.slice(0, 2)) {
+          const u = String(f.url);
+          if (!urls.includes(u)) urls.push(u);
+        }
+        return urls;
       }
     } catch {}
   }
-  return [];
-}
 
-async function resolveAudioFromMirrors(videoId: string): Promise<string[]> {
-  const innerTubeUrls = await resolveFromInnerTube(videoId);
-  if (innerTubeUrls.length > 0) {
-    return innerTubeUrls;
-  }
-
+  // 3. Piped & Invidious mirrors fallback
   const tasks = [
     ...PIPED_INSTANCES.map(async (base): Promise<string[]> => {
       const res = await fetchWithTimeout(`${base}/streams/${videoId}`, {}, 3800);
       if (!res.ok) throw new Error('piped error');
       const data: any = await res.json();
       const streams = Array.isArray(data?.audioStreams) ? data.audioStreams : [];
-      const urls = streams
+      const hits = streams
         .filter((s: any) => typeof s?.url === 'string' && s.url.startsWith('https://'))
         .sort((a: any, b: any) => Number(b?.bitrate || 0) - Number(a?.bitrate || 0))
         .slice(0, 2)
         .map((s: any) => s.url);
-      if (urls.length === 0) throw new Error('no streams');
-      return urls;
+      if (hits.length === 0) throw new Error('no streams');
+      return hits;
     }),
     ...INVIDIOUS_INSTANCES.map(async (base): Promise<string[]> => {
       const res = await fetchWithTimeout(`${base}/api/v1/videos/${videoId}`, {}, 3800);
       if (!res.ok) throw new Error('inv error');
       const data: any = await res.json();
       const formats = Array.isArray(data?.adaptiveFormats) ? data.adaptiveFormats : [];
-      const urls = formats
+      const hits = formats
         .filter(
           (f: any) =>
             String(f?.type || '').startsWith('audio/') &&
@@ -327,21 +372,20 @@ async function resolveAudioFromMirrors(videoId: string): Promise<string[]> {
         .sort((a: any, b: any) => Number(b?.bitrate || 0) - Number(a?.bitrate || 0))
         .slice(0, 2)
         .map((f: any) => f.url);
-      if (urls.length === 0) throw new Error('no formats');
-      return urls;
+      if (hits.length === 0) throw new Error('no formats');
+      return hits;
     }),
   ];
 
   const settled = await Promise.allSettled(tasks);
-  const out: string[] = [];
   for (const item of settled) {
     if (item.status === 'fulfilled') {
       for (const u of item.value) {
-        if (!out.includes(u)) out.push(u);
+        if (!urls.includes(u)) urls.push(u);
       }
     }
   }
-  return out;
+  return urls;
 }
 
 export const onRequest: PagesFunction<Env> = async (context) => {
@@ -375,12 +419,12 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         if (clientParam === 'IOS') {
           forwardHeaders.set(
             'User-Agent',
-            'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)'
+            'com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)'
           );
         } else if (clientParam === 'ANDROID_VR') {
           forwardHeaders.set(
             'User-Agent',
-            'com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 12; en_US; Quest 3; Build/SQ3A.220605.009.A1) gzip'
+            'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip'
           );
         } else {
           forwardHeaders.set(
@@ -468,7 +512,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     });
   }
 
-  const audioUrls = await resolveAudioFromMirrors(resolvedVideoId);
+  const audioUrls = await resolveCobaltAndMirrors(resolvedVideoId);
 
   return new Response(
     JSON.stringify({
