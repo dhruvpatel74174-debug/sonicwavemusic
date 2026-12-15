@@ -12,14 +12,12 @@ const PIPED_INSTANCES = [
   'https://pipedapi.adminforge.de',
   'https://pipedapi.r4fo.com',
   'https://pipedapi.leptons.xyz',
-  'https://pipedapi.drgns.space',
 ];
 
 const INVIDIOUS_INSTANCES = [
   'https://inv.nadeko.net',
   'https://invidious.nerdvpn.de',
   'https://iv.ggtyler.dev',
-  'https://invidious.privacyredirect.com',
 ];
 
 const NON_MUSIC_NOISE_RE =
@@ -139,7 +137,6 @@ async function searchMusicTracksServerSide(rawQuery: string, limit = 12): Promis
 
         const durationText = vr?.lengthText?.simpleText || '';
         const durationSec = parseDurationTextToSec(durationText);
-        // Filter out <25s shorts/clips and >15m full movies/podcasts
         if (durationSec > 0 && (durationSec < 25 || durationSec > 900)) continue;
 
         const artistRaw =
@@ -179,39 +176,86 @@ async function searchMusicTracksServerSide(rawQuery: string, limit = 12): Promis
   }
 }
 
-async function resolveFromCobalt(videoId: string): Promise<string[]> {
-  try {
-    const res = await fetchWithTimeout(
-      'https://api.cobalt.tools/',
-      {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
+async function resolveFromInnerTube(videoId: string): Promise<string[]> {
+  const clients = [
+    {
+      clientName: 'ANDROID_VR',
+      clientVersion: '1.56.21',
+      userAgent:
+        'com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 12; en_US; Quest 3; Build/SQ3A.220605.009.A1) gzip',
+    },
+    {
+      clientName: 'IOS',
+      clientVersion: '19.29.1',
+      userAgent:
+        'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)',
+    },
+    {
+      clientName: 'ANDROID',
+      clientVersion: '19.29.37',
+      userAgent:
+        'com.google.android.youtube/19.29.37 (Linux; U; Android 14; en_US) gzip',
+    },
+  ];
+
+  for (const c of clients) {
+    try {
+      const res = await fetchWithTimeout(
+        'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': c.userAgent,
+          },
+          body: JSON.stringify({
+            videoId,
+            context: {
+              client: {
+                clientName: c.clientName,
+                clientVersion: c.clientVersion,
+                hl: 'en',
+                gl: 'US',
+              },
+            },
+          }),
         },
-        body: JSON.stringify({
-          url: `https://www.youtube.com/watch?v=${videoId}`,
-          downloadMode: 'audio',
-          audioFormat: 'mp3',
-          audioBitrate: '256',
-        }),
-      },
-      4500
-    );
-    if (!res.ok) return [];
-    const data: any = await res.json();
-    if (typeof data?.url === 'string' && data.url.startsWith('https://')) {
-      return [data.url];
-    }
-    return [];
-  } catch {
-    return [];
+        4200
+      );
+      if (!res.ok) continue;
+      const data: any = await res.json();
+      const formats = Array.isArray(data?.streamingData?.adaptiveFormats)
+        ? data.streamingData.adaptiveFormats
+        : [];
+      const audioFormats = formats
+        .filter(
+          (f: any) =>
+            String(f?.mimeType || '').startsWith('audio/') &&
+            typeof f?.url === 'string' &&
+            f.url.startsWith('https://')
+        )
+        .sort((a: any, b: any) => {
+          const aMp4 = String(a?.mimeType || '').includes('audio/mp4') ? 1 : 0;
+          const bMp4 = String(b?.mimeType || '').includes('audio/mp4') ? 1 : 0;
+          if (aMp4 !== bMp4) return bMp4 - aMp4;
+          return Number(b?.bitrate || 0) - Number(a?.bitrate || 0);
+        });
+
+      if (audioFormats.length > 0) {
+        return audioFormats.slice(0, 2).map((f: any) => String(f.url));
+      }
+    } catch {}
   }
+  return [];
 }
 
 async function resolveAudioFromMirrors(videoId: string): Promise<string[]> {
+  const innerTubeUrls = await resolveFromInnerTube(videoId);
+  if (innerTubeUrls.length > 0) {
+    return innerTubeUrls;
+  }
+
   const tasks = [
-    resolveFromCobalt(videoId),
     ...PIPED_INSTANCES.map(async (base): Promise<string[]> => {
       const res = await fetchWithTimeout(`${base}/streams/${videoId}`, {}, 3800);
       if (!res.ok) throw new Error('piped error');
@@ -270,7 +314,6 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   const videoIdParam = url.searchParams.get('v');
   const queryParam = url.searchParams.get('q');
 
-  // 1. Proxy mode for direct audio streams
   if (proxyTarget) {
     try {
       const parsedTarget = new URL(proxyTarget);
@@ -318,7 +361,6 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     }
   }
 
-  // 2. Multi-track Music/BGM/Phonk search mode (filters out trailers/reactions)
   if (searchParam && searchParam.trim().length > 1) {
     const tracks = await searchMusicTracksServerSide(searchParam.trim(), 12);
     return new Response(JSON.stringify({ tracks }), {
@@ -331,7 +373,6 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     });
   }
 
-  // 3. Resolve playable direct audio stream URLs by videoId or query
   let resolvedVideoId =
     videoIdParam && /^[a-zA-Z0-9_-]{11}$/.test(videoIdParam) ? videoIdParam : null;
 
