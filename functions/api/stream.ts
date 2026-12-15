@@ -91,6 +91,44 @@ function extractBalancedJson(source: string, marker: string): any | null {
   return null;
 }
 
+// Direct JioSaavn API fallback when saavn.dev / saavn.sumit.co are down or rate-limited
+async function searchJioSaavnDirectEdge(query: string): Promise<string[]> {
+  const urls: string[] = [];
+  const bases = ['https://saavn.sumit.co/api', 'https://saavn.dev/api'];
+
+  for (const base of bases) {
+    try {
+      const res = await fetchWithTimeout(
+        `${base}/search/songs?query=${encodeURIComponent(query)}&limit=5&page=1`,
+        {
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Accept: 'application/json',
+          },
+        },
+        4500
+      );
+      if (!res.ok) continue;
+      const data: any = await res.json();
+      const results = Array.isArray(data?.data?.results) ? data.data.results : [];
+      for (const song of results.slice(0, 3)) {
+        const downloads = Array.isArray(song?.downloadUrl) ? song.downloadUrl : [];
+        for (const q of ['160kbps', '320kbps', '96kbps']) {
+          const hit = downloads.find((d: any) => d?.quality === q && (d?.url || d?.link));
+          const raw = String(hit?.url || hit?.link || '').replace(/^http:\/\//i, 'https://');
+          if (raw && raw.startsWith('https://') && !urls.includes(raw)) {
+            urls.push(raw);
+          }
+        }
+      }
+      if (urls.length > 0) return urls;
+    } catch {}
+  }
+
+  return urls;
+}
+
 async function searchMusicTracksServerSide(rawQuery: string, limit = 12): Promise<EdgeSearchTrack[]> {
   const cleanQ = rawQuery.trim();
   if (!cleanQ) return [];
@@ -179,6 +217,12 @@ async function searchMusicTracksServerSide(rawQuery: string, limit = 12): Promis
 async function resolveFromInnerTube(videoId: string): Promise<string[]> {
   const clients = [
     {
+      clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+      clientVersion: '2.0',
+      userAgent: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/6.0 TV Safari/538.1',
+      thirdParty: { embedUrl: 'https://www.youtube.com/' },
+    },
+    {
       clientName: 'ANDROID_VR',
       clientVersion: '1.56.21',
       userAgent:
@@ -190,16 +234,25 @@ async function resolveFromInnerTube(videoId: string): Promise<string[]> {
       userAgent:
         'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)',
     },
-    {
-      clientName: 'ANDROID',
-      clientVersion: '19.29.37',
-      userAgent:
-        'com.google.android.youtube/19.29.37 (Linux; U; Android 14; en_US) gzip',
-    },
   ];
 
   for (const c of clients) {
     try {
+      const bodyPayload: any = {
+        videoId,
+        context: {
+          client: {
+            clientName: c.clientName,
+            clientVersion: c.clientVersion,
+            hl: 'en',
+            gl: 'IN',
+          },
+        },
+      };
+      if (c.thirdParty) {
+        bodyPayload.context.thirdParty = c.thirdParty;
+      }
+
       const res = await fetchWithTimeout(
         'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
         {
@@ -208,17 +261,7 @@ async function resolveFromInnerTube(videoId: string): Promise<string[]> {
             'Content-Type': 'application/json',
             'User-Agent': c.userAgent,
           },
-          body: JSON.stringify({
-            videoId,
-            context: {
-              client: {
-                clientName: c.clientName,
-                clientVersion: c.clientVersion,
-                hl: 'en',
-                gl: 'US',
-              },
-            },
-          }),
+          body: JSON.stringify(bodyPayload),
         },
         4200
       );
@@ -310,6 +353,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
   const url = new URL(request.url);
   const proxyTarget = url.searchParams.get('proxy');
+  const saavnQuery = url.searchParams.get('saavn');
   const searchParam = url.searchParams.get('search');
   const videoIdParam = url.searchParams.get('v');
   const queryParam = url.searchParams.get('q');
@@ -352,7 +396,6 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         respHeaders.set('Accept-Ranges', 'bytes');
       }
 
-      // Ensure Android MediaPlayer receives explicit Content-Length when upstream omits it
       if (!respHeaders.has('Content-Length') && upstream.body) {
         const buf = await upstream.arrayBuffer();
         respHeaders.set('Content-Length', String(buf.byteLength));
@@ -369,6 +412,18 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     } catch {
       return new Response('Stream proxy error', { status: 502, headers: CORS_HEADERS });
     }
+  }
+
+  if (saavnQuery && saavnQuery.trim().length > 1) {
+    const urls = await searchJioSaavnDirectEdge(saavnQuery.trim());
+    return new Response(JSON.stringify({ urls }), {
+      status: 200,
+      headers: {
+        ...CORS_HEADERS,
+        'Content-Type': 'application/json',
+        'Cache-Control': 'public, max-age=1800',
+      },
+    });
   }
 
   if (searchParam && searchParam.trim().length > 1) {
