@@ -20,6 +20,7 @@ import {
   isTrackPlayable,
   resolvePlayableStream,
   ResolvedStreamResult,
+  resolveYouTubeAudioStreams,
 } from '../services/saavnApi';
 import { youtubeIframeController } from '../services/youtubeIframePlayer';
 import { backgroundAudioKeepAlive } from '../services/backgroundAudioKeepAlive';
@@ -101,6 +102,14 @@ function wrapWithEdgeStreamProxy(rawUrl: string): string {
       ? window.location.origin
       : 'https://sonicwavemusic-2b6.pages.dev';
   return `${origin}/api/stream?proxy=${encodeURIComponent(rawUrl)}`;
+}
+
+function toNativeStreamUrl(rawUrl: string): string {
+  if (!rawUrl) return '';
+  if (rawUrl.includes('googlevideo.com')) {
+    return wrapWithEdgeStreamProxy(rawUrl);
+  }
+  return rawUrl;
 }
 
 interface PlayerContextValue {
@@ -315,29 +324,54 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, []);
 
-  const haltAllOtherEnginesExcept = useCallback((keep: 'native_android' | 'audio' | 'youtube_iframe') => {
-    if (keep !== 'native_android') {
-      const bridge = getNativeBridge();
-      if (bridge) {
+  const haltAllOtherEnginesExcept = useCallback(
+    (keep: 'native_android' | 'audio' | 'youtube_iframe') => {
+      if (keep !== 'native_android') {
+        const bridge = getNativeBridge();
+        if (bridge) {
+          try {
+            bridge.pause();
+          } catch {}
+        }
+      }
+      if (keep !== 'youtube_iframe') {
         try {
-          bridge.pause();
+          youtubeIframeController.stop();
+        } catch {}
+        try {
+          backgroundAudioKeepAlive.stop();
         } catch {}
       }
-    }
-    if (keep !== 'youtube_iframe') {
+      if (keep !== 'audio' && audioRef.current) {
+        try {
+          audioRef.current.pause();
+        } catch {}
+      }
+    },
+    []
+  );
+
+  const startNativeTrack = useCallback(
+    (bridge: NativeAndroidMediaBridge, track: Track, primaryUrl: string, backups: string[]) => {
+      haltAllOtherEnginesExcept('native_android');
+      activeEngineRef.current = 'native_android';
+      fallbackUrlsRef.current = backups;
+      fallbackIdxRef.current = 0;
       try {
-        youtubeIframeController.stop();
+        bridge.setVolume(isMutedRef.current ? 0 : volumeRef.current);
+        bridge.setPlaybackSpeed(playbackSpeedRef.current);
+        bridge.playStream(
+          primaryUrl,
+          track.title,
+          track.artistText,
+          track.localizedSubtitle || track.album || 'SonicWave',
+          upgradeToHttpsUrl(track.image, true) || '',
+          track.duration || 0
+        );
       } catch {}
-      try {
-        backgroundAudioKeepAlive.stop();
-      } catch {}
-    }
-    if (keep !== 'audio' && audioRef.current) {
-      try {
-        audioRef.current.pause();
-      } catch {}
-    }
-  }, []);
+    },
+    [haltAllOtherEnginesExcept]
+  );
 
   const startPlaybackImmediatelyOnTap = useCallback(
     (track: Track) => {
@@ -349,41 +383,20 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       const bridge = getNativeBridge();
       if (bridge) {
-        if (
-          safeDirect &&
-          safeDirect.startsWith('http') &&
-          !track.isLocal &&
-          !safeDirect.includes('googlevideo.com')
-        ) {
-          haltAllOtherEnginesExcept('native_android');
-          syncStartedTrackIdRef.current = track.id;
-          activeEngineRef.current = 'native_android';
+        if (safeDirect && safeDirect.startsWith('http') && !track.isLocal) {
+          const primary = toNativeStreamUrl(safeDirect);
           const rawFallbacks = (track.fallbackAudioUrls || [])
             .map((u) => upgradeToHttpsUrl(u, true))
-            .filter(
-              (u): u is string => Boolean(u) && u !== safeDirect && !u.includes('googlevideo.com')
-            );
-          const proxiedDirect = wrapWithEdgeStreamProxy(safeDirect);
-          if (proxiedDirect !== safeDirect && !rawFallbacks.includes(proxiedDirect)) {
-            rawFallbacks.push(proxiedDirect);
+            .map((u) => (u ? toNativeStreamUrl(u) : ''))
+            .filter((u): u is string => Boolean(u) && u !== primary);
+          const proxied = wrapWithEdgeStreamProxy(safeDirect);
+          if (proxied !== primary && !rawFallbacks.includes(proxied)) {
+            rawFallbacks.push(proxied);
           }
-          fallbackUrlsRef.current = rawFallbacks;
-          fallbackIdxRef.current = 0;
-
-          try {
-            bridge.setVolume(isMutedRef.current ? 0 : volumeRef.current);
-            bridge.setPlaybackSpeed(playbackSpeedRef.current);
-            bridge.playStream(
-              safeDirect,
-              track.title,
-              track.artistText,
-              track.localizedSubtitle || track.album || 'SonicWave',
-              upgradeToHttpsUrl(track.image, true) || '',
-              track.duration || 0
-            );
-          } catch {}
+          syncStartedTrackIdRef.current = track.id;
+          startNativeTrack(bridge, track, primary, rawFallbacks);
         } else {
-          haltAllOtherEnginesExcept('youtube_iframe');
+          haltAllOtherEnginesExcept('native_android');
         }
         return;
       }
@@ -415,7 +428,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       audio.load();
       void audio.play().catch(() => {});
     },
-    [haltAllOtherEnginesExcept]
+    [haltAllOtherEnginesExcept, startNativeTrack]
   );
 
   const syncMediaSessionPosition = useCallback(
@@ -857,15 +870,32 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     window.__onNativeMediaAction = (action) => {
       const bridge = getNativeBridge();
+      const cur = currentTrackRef.current;
       if (action === 'play') {
-        if (!currentTrackRef.current) return;
+        if (!cur) return;
         userPausedRef.current = false;
         if (bridge && activeEngineRef.current === 'native_android') {
           haltAllOtherEnginesExcept('native_android');
           bridge.resume();
+          setIsPlaying(true);
+        } else if (bridge) {
+          const raw =
+            audioQualityRef.current === 'saver'
+              ? cur.audioUrlSaver || cur.audioUrl || cur.audioUrlHigh
+              : cur.audioUrlHigh || cur.audioUrl || cur.audioUrlSaver;
+          const safe = upgradeToHttpsUrl(raw || '', true);
+          if (safe && safe.startsWith('http')) {
+            startNativeTrack(bridge, cur, toNativeStreamUrl(safe), []);
+            setIsPlaying(true);
+          } else {
+            haltAllOtherEnginesExcept('youtube_iframe');
+            youtubeIframeController.play();
+            setIsPlaying(true);
+          }
         } else if (activeEngineRef.current === 'youtube_iframe') {
           haltAllOtherEnginesExcept('youtube_iframe');
           youtubeIframeController.play();
+          setIsPlaying(true);
         } else if (audioRef.current) {
           haltAllOtherEnginesExcept('audio');
           void audioRef.current.play().catch(() => {});
@@ -874,10 +904,14 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         userPausedRef.current = true;
         if (bridge && activeEngineRef.current === 'native_android') {
           bridge.pause();
+          setIsPlaying(false);
         } else if (activeEngineRef.current === 'youtube_iframe') {
           youtubeIframeController.pause();
+          backgroundAudioKeepAlive.stop();
+          setIsPlaying(false);
         } else if (audioRef.current) {
           audioRef.current.pause();
+          setIsPlaying(false);
         }
       } else if (action === 'next') {
         advanceToNextTrack(false);
@@ -897,9 +931,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           const prevTrack = hist[hist.length - 1];
           setPlayHistory((prev) => prev.slice(0, -1));
           if (currentTrackRef.current) {
-            const cur = currentTrackRef.current;
-            setUpNext((prev) => [cur, ...prev]);
-            setUnshuffledUpNext((prev) => [cur, ...prev]);
+            const c = currentTrackRef.current;
+            setUpNext((prev) => [c, ...prev]);
+            setUnshuffledUpNext((prev) => [c, ...prev]);
           }
           startPlaybackImmediatelyOnTap(prevTrack);
           setCurrentTrack(prevTrack);
@@ -915,7 +949,13 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       delete window.__onNativeMediaState;
       delete window.__onNativeMediaAction;
     };
-  }, [advanceToNextTrack, fallbackToYoutubeIframe, haltAllOtherEnginesExcept, startPlaybackImmediatelyOnTap]);
+  }, [
+    advanceToNextTrack,
+    fallbackToYoutubeIframe,
+    haltAllOtherEnginesExcept,
+    startNativeTrack,
+    startPlaybackImmediatelyOnTap,
+  ]);
 
   useEffect(() => {
     const audio = document.createElement('audio');
@@ -1215,59 +1255,70 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (cancelled) return;
 
       const nativeBridge = getNativeBridge();
-      const useYoutubeIframe =
-        resolved.playbackMode === 'youtube_iframe' || (!resolved.url && Boolean(resolved.youtubeVideoId));
 
-      const isDirectProgressiveStream =
-        Boolean(resolved.url) && !resolved.url.includes('googlevideo.com');
-
-      if (!isDirectProgressiveStream && (useYoutubeIframe || resolved.youtubeVideoId)) {
-        const vidToPlay = resolved.youtubeVideoId || currentTrack.videoId;
-        if (vidToPlay) {
-          haltAllOtherEnginesExcept('youtube_iframe');
-          activeEngineRef.current = 'youtube_iframe';
-          fallbackUrlsRef.current = [];
-          fallbackIdxRef.current = 0;
-          ytFallbackVideoIdsRef.current = resolved.fallbackVideoIds || [];
-          ytFallbackIdxRef.current = 0;
-
-          const hydratedTrack: Track =
-            currentTrack.needsResolve || !currentTrack.videoId
-              ? {
-                  ...currentTrack,
-                  videoId: vidToPlay,
-                  qualityLabel: 'HQ Stream',
-                  needsResolve: false,
-                }
-              : currentTrack;
-
-          if (hydratedTrack !== currentTrack) {
-            setCurrentTrack((prev) => (prev && prev.id === hydratedTrack.id ? hydratedTrack : prev));
-          }
-
-          try {
-            await youtubeIframeController.loadAndPlay(vidToPlay, {
-              volume: volumeRef.current,
-              muted: isMutedRef.current,
-              playbackRate: playbackSpeedRef.current,
-            });
-            if (!cancelled) {
-              consecutiveSkipCountRef.current = 0;
-              recordRecentlyPlayed(hydratedTrack);
-            }
-          } catch {
-            if (!cancelled) {
-              setIsLoadingAudio(false);
-              setIsPlaying(false);
-              setAudioError('Could not start full YouTube audio player');
-            }
-          }
-          return;
+      // In Android APK, try routing YouTube/BGM/Phonk audio streams to native background service first
+      if (nativeBridge && !resolved.url && resolved.youtubeVideoId) {
+        const ytStreams = await resolveYouTubeAudioStreams(resolved.youtubeVideoId);
+        if (cancelled) return;
+        if (ytStreams.length > 0) {
+          resolved.playbackMode = 'audio';
+          resolved.url = ytStreams[0];
+          resolved.fallbackUrls = ytStreams.slice(1);
         }
+      }
+
+      const useYoutubeIframe =
+        !nativeBridge &&
+        (resolved.playbackMode === 'youtube_iframe' || (!resolved.url && Boolean(resolved.youtubeVideoId)));
+
+      if (useYoutubeIframe && resolved.youtubeVideoId) {
+        haltAllOtherEnginesExcept('youtube_iframe');
+        activeEngineRef.current = 'youtube_iframe';
+        fallbackUrlsRef.current = [];
+        fallbackIdxRef.current = 0;
+        ytFallbackVideoIdsRef.current = resolved.fallbackVideoIds || [];
+        ytFallbackIdxRef.current = 0;
+
+        const hydratedTrack: Track =
+          currentTrack.needsResolve || !currentTrack.videoId
+            ? {
+                ...currentTrack,
+                videoId: resolved.youtubeVideoId,
+                qualityLabel: 'HQ Stream',
+                needsResolve: false,
+              }
+            : currentTrack;
+
+        if (hydratedTrack !== currentTrack) {
+          setCurrentTrack((prev) => (prev && prev.id === hydratedTrack.id ? hydratedTrack : prev));
+        }
+
+        try {
+          await youtubeIframeController.loadAndPlay(resolved.youtubeVideoId, {
+            volume: volumeRef.current,
+            muted: isMutedRef.current,
+            playbackRate: playbackSpeedRef.current,
+          });
+          if (!cancelled) {
+            consecutiveSkipCountRef.current = 0;
+            recordRecentlyPlayed(hydratedTrack);
+          }
+        } catch {
+          if (!cancelled) {
+            setIsLoadingAudio(false);
+            setIsPlaying(false);
+            setAudioError('Could not start full YouTube audio player');
+          }
+        }
+        return;
       }
 
       const src = resolved.url;
       if (!src) {
+        if (nativeBridge && resolved.youtubeVideoId) {
+          await fallbackToYoutubeIframe(currentTrack, resolved.youtubeVideoId);
+          return;
+        }
         const message =
           resolved.unavailableReason || 'Full official stream unavailable for this track yet';
         setIsLoadingAudio(false);
@@ -1290,12 +1341,14 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
+      const primaryNativeUrl = toNativeStreamUrl(src);
       const nativeFallbacks = (resolved.fallbackUrls || [])
         .map((u) => upgradeToHttpsUrl(u, true))
-        .filter((u): u is string => Boolean(u) && u !== src && !u.includes('googlevideo.com'));
+        .map((u) => (u ? toNativeStreamUrl(u) : ''))
+        .filter((u): u is string => Boolean(u) && u !== primaryNativeUrl);
       const proxiedSrc =
         !currentTrack.isLocal && src.startsWith('http') ? wrapWithEdgeStreamProxy(src) : src;
-      if (proxiedSrc !== src && !nativeFallbacks.includes(proxiedSrc)) {
+      if (proxiedSrc !== primaryNativeUrl && !nativeFallbacks.includes(proxiedSrc)) {
         nativeFallbacks.push(proxiedSrc);
       }
 
@@ -1326,27 +1379,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       // === NATIVE ANDROID APK ENGINE ===
-      if (nativeBridge && src.startsWith('http')) {
-        haltAllOtherEnginesExcept('native_android');
-        activeEngineRef.current = 'native_android';
-        try {
-          nativeBridge.setVolume(isMutedRef.current ? 0 : volumeRef.current);
-          nativeBridge.setPlaybackSpeed(playbackSpeedRef.current);
-          nativeBridge.playStream(
-            src,
-            hydratedTrack.title,
-            hydratedTrack.artistText,
-            hydratedTrack.localizedSubtitle || hydratedTrack.album || 'SonicWave',
-            upgradeToHttpsUrl(hydratedTrack.image, true) || '',
-            hydratedTrack.duration || 0
-          );
-          recordRecentlyPlayed(hydratedTrack);
-        } catch {
-          activeEngineRef.current = 'audio';
-        }
-        if (activeEngineRef.current === 'native_android') {
-          return;
-        }
+      if (nativeBridge && primaryNativeUrl.startsWith('http')) {
+        startNativeTrack(nativeBridge, hydratedTrack, primaryNativeUrl, nativeFallbacks);
+        recordRecentlyPlayed(hydratedTrack);
+        return;
       }
 
       // === WEB BROWSER (CHROME & iOS SAFARI) ENGINE ===
@@ -1424,7 +1460,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         window.clearTimeout(skipTimer);
       }
     };
-  }, [currentTrack?.id, playNonce, haltAllOtherEnginesExcept]);
+  }, [currentTrack?.id, playNonce, haltAllOtherEnginesExcept, startNativeTrack]);
 
   useEffect(() => {
     const effectiveVol = isMuted ? 0 : Math.min(1, Math.max(0, volume));
@@ -1954,7 +1990,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (bridge && activeEngineRef.current === 'native_android' && nextUrl) {
           const resumeAt = currentTimeRef.current || 0;
           bridge.playStream(
-            nextUrl,
+            toNativeStreamUrl(nextUrl),
             track.title,
             track.artistText,
             track.localizedSubtitle || track.album || 'SonicWave',
