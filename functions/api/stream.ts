@@ -352,6 +352,16 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         respHeaders.set('Accept-Ranges', 'bytes');
       }
 
+      // Ensure Android MediaPlayer receives explicit Content-Length when upstream omits it
+      if (!respHeaders.has('Content-Length') && upstream.body) {
+        const buf = await upstream.arrayBuffer();
+        respHeaders.set('Content-Length', String(buf.byteLength));
+        return new Response(buf, {
+          status: upstream.status,
+          headers: respHeaders,
+        });
+      }
+
       return new Response(upstream.body, {
         status: upstream.status,
         headers: respHeaders,
