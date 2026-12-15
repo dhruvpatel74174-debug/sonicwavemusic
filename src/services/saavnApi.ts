@@ -425,14 +425,9 @@ export async function searchYouTubeMusic(query: string): Promise<Track[]> {
     }
   } catch {}
 
-  const hasMusicHint = /\b(song|audio|music|bgm|theme|ost|phonk|remix|lofi|instrumental)\b/i.test(
-    cleaned
-  );
-  const audioQuery = hasMusicHint ? cleaned : `${cleaned} official audio`;
-
   const pipedPromises = PIPED_MIRRORS.slice(0, 2).map(async (mirror): Promise<Track[]> => {
     const json = await fetchJsonWithTimeout(
-      `${mirror}/search?q=${encodeURIComponent(audioQuery)}&filter=music_songs`,
+      `${mirror}/search?q=${encodeURIComponent(cleaned)}&filter=music_songs`,
       3600,
       true
     );
@@ -467,7 +462,7 @@ export async function searchYouTubeMusic(query: string): Promise<Track[]> {
 
   const invPromises = INVIDIOUS_MIRRORS.map(async (mirror): Promise<Track[]> => {
     const json = await fetchJsonWithTimeout(
-      `${mirror}/search?q=${encodeURIComponent(audioQuery)}&type=video`,
+      `${mirror}/search?q=${encodeURIComponent(cleaned)}&type=video`,
       3800,
       true
     );
@@ -508,21 +503,20 @@ export async function searchYouTubeMusic(query: string): Promise<Track[]> {
 export async function resolveYouTubeAudioStreams(videoId: string): Promise<string[]> {
   if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return [];
 
-  try {
-    const edgeData = await fetchJsonWithTimeout(
-      `${getEdgeApiBase()}/api/stream?v=${encodeURIComponent(videoId)}`,
-      5000,
-      true
-    );
-    if (Array.isArray(edgeData?.urls) && edgeData.urls.length > 0) {
-      return edgeData.urls.filter(
-        (u: unknown): u is string => typeof u === 'string' && u.startsWith('http')
-      );
-    }
-  } catch {}
+  const allPiped = [
+    ...PIPED_MIRRORS,
+    'https://api.piped.private.coffee',
+    'https://pipedapi.in.projectsegfau.lt',
+  ];
+  const allInv = [
+    ...INVIDIOUS_MIRRORS,
+    'https://iv.ggtyler.dev/api/v1',
+    'https://invidious.privacyredirect.com/api/v1',
+  ];
 
-  const pipedPromises = PIPED_MIRRORS.map(async (mirror): Promise<string[]> => {
-    const json = await fetchJsonWithTimeout(`${mirror}/streams/${videoId}`, 3200, true);
+  // 1. Device-IP direct resolution first (uses phone's mobile IP so ExoPlayer doesn't get datacenter-blocked)
+  const pipedPromises = allPiped.map(async (mirror): Promise<string[]> => {
+    const json = await fetchJsonWithTimeout(`${mirror}/streams/${videoId}`, 3800, true);
     const streams = Array.isArray(json?.audioStreams) ? json.audioStreams : [];
     const urls = streams
       .map((s: any) => ({ ...s, safeUrl: upgradeToHttpsUrl(s?.url) }))
@@ -539,8 +533,8 @@ export async function resolveYouTubeAudioStreams(videoId: string): Promise<strin
     return urls;
   });
 
-  const invidiousPromises = INVIDIOUS_MIRRORS.map(async (mirror): Promise<string[]> => {
-    const json = await fetchJsonWithTimeout(`${mirror}/videos/${videoId}`, 3500, true);
+  const invidiousPromises = allInv.map(async (mirror): Promise<string[]> => {
+    const json = await fetchJsonWithTimeout(`${mirror}/videos/${videoId}`, 4000, true);
     const formats = Array.isArray(json?.adaptiveFormats) ? json.adaptiveFormats : [];
     const urls = formats
       .filter((f: any) => String(f?.type || '').startsWith('audio/'))
@@ -559,7 +553,6 @@ export async function resolveYouTubeAudioStreams(videoId: string): Promise<strin
   });
 
   const settled = await Promise.allSettled([...pipedPromises, ...invidiousPromises]);
-
   const ordered: string[] = [];
   const seen = new Set<string>();
   for (const res of settled) {
@@ -572,7 +565,25 @@ export async function resolveYouTubeAudioStreams(videoId: string): Promise<strin
       }
     }
   }
-  return ordered.slice(0, 8);
+  if (ordered.length > 0) {
+    return ordered.slice(0, 8);
+  }
+
+  // 2. Fallback to Edge API
+  try {
+    const edgeData = await fetchJsonWithTimeout(
+      `${getEdgeApiBase()}/api/stream?v=${encodeURIComponent(videoId)}`,
+      5000,
+      true
+    );
+    if (Array.isArray(edgeData?.urls) && edgeData.urls.length > 0) {
+      return edgeData.urls.filter(
+        (u: unknown): u is string => typeof u === 'string' && u.startsWith('http')
+      );
+    }
+  } catch {}
+
+  return [];
 }
 
 export async function resolveYouTubeAudioStream(videoId: string): Promise<string | null> {
@@ -1068,7 +1079,7 @@ export async function resolvePlayableStream(
     } catch {}
   }
 
-  // 2. Server-side Edge JioSaavn + YouTube audio resolver
+  // 2. Server-side Edge JioSaavn DES-ECB decryptor
   for (const q of saavnQueries.slice(0, 2)) {
     try {
       const edgeSaavn = await fetchJsonWithTimeout(
