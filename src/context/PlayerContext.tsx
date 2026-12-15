@@ -87,7 +87,7 @@ function fisherYatesShuffle<T>(items: T[]): T[] {
 }
 
 function wrapWithEdgeStreamProxy(rawUrl: string): string {
-  if (!rawUrl || !rawUrl.startsWith('https://')) return rawUrl;
+  if (!rawUrl || !rawUrl.startsWith('http')) return rawUrl;
   if (rawUrl.includes('/api/stream?proxy=')) return rawUrl;
   const origin =
     typeof window !== 'undefined' && window.location.origin.startsWith('http')
@@ -308,7 +308,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, []);
 
-  // Only start <audio> synchronously in Web Browsers; NEVER call bridge.stop() on APK (which destroys MediaPlaybackService)
   const startWebAudioSynchronouslyOnTap = useCallback((track: Track) => {
     if (getNativeBridge()) return;
     const audio = audioRef.current;
@@ -319,7 +318,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ? track.audioUrlSaver || track.audioUrl || track.audioUrlHigh
         : track.audioUrlHigh || track.audioUrl || track.audioUrlSaver;
     const safeDirect = upgradeToHttpsUrl(rawDirect || '', true);
-    if (!safeDirect || !safeDirect.startsWith('https://')) return;
+    if (!safeDirect || !safeDirect.startsWith('http')) return;
 
     const proxiedPrimary = wrapWithEdgeStreamProxy(safeDirect);
     const rawFallbacks = (track.fallbackAudioUrls || [])
@@ -530,7 +529,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       const resolved = await resolvePlayableStream(track, quality);
-      if (resolved.playbackMode === 'audio' && resolved.url && resolved.url.startsWith('https://')) {
+      if (resolved.playbackMode === 'audio' && resolved.url && resolved.url.startsWith('http')) {
         const allUrls = [resolved.url, ...(resolved.fallbackUrls || [])].filter(Boolean);
         const directFirst = allUrls.find((u) => !u.includes('/api/stream?proxy=')) || allUrls[0];
         const rest: string[] = [];
@@ -1070,7 +1069,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio || !currentTrack) return;
+    if (!currentTrack) return;
 
     let cancelled = false;
     let skipTimer: number | null = null;
@@ -1079,14 +1078,14 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     userPausedRef.current = false;
     clearAudioStallTimer();
-    setIsLoadingAudio(!alreadyStartedOnTap || audio.paused);
+    setIsLoadingAudio(!alreadyStartedOnTap || Boolean(audio?.paused));
     setAudioError(null);
     currentTimeRef.current = 0;
     durationRef.current = currentTrack.duration || 0;
     setCurrentTime(0);
     setDuration(currentTrack.duration || 0);
 
-    if (!alreadyStartedOnTap) {
+    if (!alreadyStartedOnTap && audio) {
       audio.pause();
     }
     youtubeIframeController.stop();
@@ -1105,7 +1104,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } catch {}
     }
 
-    if (alreadyStartedOnTap) {
+    if (alreadyStartedOnTap && audio) {
       recordRecentlyPlayed(currentTrack);
       if (!currentTrack.isLocal) {
         audioStallTimerRef.current = window.setTimeout(() => {
@@ -1208,7 +1207,14 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
-      fallbackUrlsRef.current = (resolved.fallbackUrls || []).filter((u) => Boolean(u) && u !== src);
+      const nativeFallbacks = (resolved.fallbackUrls || []).filter((u) => Boolean(u) && u !== src);
+      const proxiedSrc =
+        !currentTrack.isLocal && src.startsWith('http') ? wrapWithEdgeStreamProxy(src) : src;
+      if (proxiedSrc !== src && !nativeFallbacks.includes(proxiedSrc)) {
+        nativeFallbacks.push(proxiedSrc);
+      }
+
+      fallbackUrlsRef.current = nativeFallbacks;
       fallbackIdxRef.current = 0;
       ytFallbackVideoIdsRef.current = [
         ...(resolved.youtubeVideoId ? [resolved.youtubeVideoId] : []),
@@ -1234,7 +1240,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setCurrentTrack((prev) => (prev && prev.id === hydratedTrack.id ? hydratedTrack : prev));
       }
 
-      // === NATIVE ANDROID APK ENGINE (Direct playStream without stop() so MediaPlaybackService stays alive in background) ===
+      // === NATIVE ANDROID APK ENGINE ===
       const nativeBridge = getNativeBridge();
       if (nativeBridge && src.startsWith('http')) {
         activeEngineRef.current = 'native_android';
@@ -1259,13 +1265,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       // === WEB BROWSER (CHROME & iOS SAFARI) ENGINE ===
+      if (!audio) return;
       activeEngineRef.current = 'audio';
       backgroundAudioKeepAlive.stop();
-      const proxiedPrimary =
-        !currentTrack.isLocal && src.startsWith('https://')
-          ? wrapWithEdgeStreamProxy(src)
-          : src;
-      const webQueue = [proxiedPrimary, src, ...fallbackUrlsRef.current].filter(
+      const webQueue = [proxiedSrc, src, ...nativeFallbacks].filter(
         (u, i, arr) => Boolean(u) && arr.indexOf(u) === i
       );
       fallbackUrlsRef.current = webQueue.slice(1);
