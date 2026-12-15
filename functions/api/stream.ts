@@ -91,7 +91,6 @@ function extractBalancedJson(source: string, marker: string): any | null {
   return null;
 }
 
-// Direct JioSaavn API fallback when saavn.dev / saavn.sumit.co are down or rate-limited
 async function searchJioSaavnDirectEdge(query: string): Promise<string[]> {
   const urls: string[] = [];
   const bases = ['https://saavn.sumit.co/api', 'https://saavn.dev/api'];
@@ -217,12 +216,6 @@ async function searchMusicTracksServerSide(rawQuery: string, limit = 12): Promis
 async function resolveFromInnerTube(videoId: string): Promise<string[]> {
   const clients = [
     {
-      clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
-      clientVersion: '2.0',
-      userAgent: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/6.0 TV Safari/538.1',
-      thirdParty: { embedUrl: 'https://www.youtube.com/' },
-    },
-    {
       clientName: 'ANDROID_VR',
       clientVersion: '1.56.21',
       userAgent:
@@ -233,6 +226,13 @@ async function resolveFromInnerTube(videoId: string): Promise<string[]> {
       clientVersion: '19.29.1',
       userAgent:
         'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)',
+    },
+    {
+      clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+      clientVersion: '2.0',
+      userAgent:
+        'Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/6.0 TV Safari/538.1',
+      thirdParty: { embedUrl: 'https://www.youtube.com/' },
     },
   ];
 
@@ -366,11 +366,36 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       }
       const forwardHeaders = new Headers();
       const rangeHeader = request.headers.get('Range');
-      if (rangeHeader) forwardHeaders.set('Range', rangeHeader);
-      forwardHeaders.set(
-        'User-Agent',
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
-      );
+      if (rangeHeader) {
+        forwardHeaders.set('Range', rangeHeader);
+      }
+
+      // Match User-Agent to upstream CDN so googlevideo & saavncdn never return 403
+      if (parsedTarget.hostname.includes('googlevideo.com')) {
+        const clientParam = parsedTarget.searchParams.get('c') || '';
+        if (clientParam === 'IOS') {
+          forwardHeaders.set(
+            'User-Agent',
+            'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)'
+          );
+        } else if (clientParam === 'ANDROID_VR') {
+          forwardHeaders.set(
+            'User-Agent',
+            'com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 12; en_US; Quest 3; Build/SQ3A.220605.009.A1) gzip'
+          );
+        } else {
+          forwardHeaders.set(
+            'User-Agent',
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+          );
+        }
+      } else {
+        forwardHeaders.set(
+          'User-Agent',
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+        );
+      }
+
       forwardHeaders.set('Accept', '*/*');
       if (parsedTarget.hostname.includes('saavncdn') || parsedTarget.hostname.includes('jiosaavn')) {
         forwardHeaders.set('Referer', 'https://www.jiosaavn.com/');
@@ -394,15 +419,6 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       }
       if (!respHeaders.has('Accept-Ranges')) {
         respHeaders.set('Accept-Ranges', 'bytes');
-      }
-
-      if (!respHeaders.has('Content-Length') && upstream.body) {
-        const buf = await upstream.arrayBuffer();
-        respHeaders.set('Content-Length', String(buf.byteLength));
-        return new Response(buf, {
-          status: upstream.status,
-          headers: respHeaders,
-        });
       }
 
       return new Response(upstream.body, {
