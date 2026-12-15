@@ -1011,13 +1011,21 @@ export async function resolvePlayableStream(
     track.artists[0]?.name && !PLACEHOLDER_ARTIST_NAMES.has(track.artists[0].name.toLowerCase())
       ? track.artists[0].name
       : '';
-  const fullQuery = `${searchTitle} ${artistName}`.trim();
+  const cleanArtist = artistName.split(/[,&]/)[0]?.trim() || '';
+  const twoWordTitle = searchTitle.split(/\s+/).slice(0, 2).join(' ').trim();
   const shortTitle = searchTitle.split(/\s+/).slice(0, 3).join(' ').trim();
+  const fullQuery = `${searchTitle} ${cleanArtist}`.trim();
 
   // 1. Direct JioSaavn search (saavn.sumit.co & saavn.dev in parallel)
-  const saavnQueries = Array.from(new Set([fullQuery, searchTitle, shortTitle])).filter(
-    (q) => q && q.length >= 2
-  );
+  const saavnQueries = Array.from(
+    new Set([
+      fullQuery,
+      searchTitle,
+      `${twoWordTitle} ${cleanArtist}`.trim(),
+      shortTitle,
+    ])
+  ).filter((q) => q && q.length >= 2);
+
   for (const q of saavnQueries) {
     try {
       const [r1, r2] = await Promise.allSettled([
@@ -1080,7 +1088,7 @@ export async function resolvePlayableStream(
   }
 
   // 2. Server-side Edge JioSaavn DES-ECB decryptor
-  for (const q of saavnQueries.slice(0, 2)) {
+  for (const q of saavnQueries.slice(0, 3)) {
     try {
       const edgeSaavn = await fetchJsonWithTimeout(
         `${getEdgeApiBase()}/api/stream?saavn=${encodeURIComponent(q)}`,
