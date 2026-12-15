@@ -20,6 +20,7 @@ import {
   isTrackPlayable,
   resolvePlayableStream,
   ResolvedStreamResult,
+  resolveYouTubeAudioStreams,
 } from '../services/saavnApi';
 import { youtubeIframeController } from '../services/youtubeIframePlayer';
 import { backgroundAudioKeepAlive } from '../services/backgroundAudioKeepAlive';
@@ -105,7 +106,6 @@ function wrapWithEdgeStreamProxy(rawUrl: string): string {
 
 function formatNativePlayableUrl(rawUrl: string): string {
   if (!rawUrl) return rawUrl;
-  // IP-bound YouTube googlevideo URLs must go through the same Cloudflare edge proxy that extracted them
   if (rawUrl.includes('googlevideo.com')) {
     return wrapWithEdgeStreamProxy(rawUrl);
   }
@@ -820,13 +820,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             return;
           }
         }
-        if (cur) {
-          void fallbackToYoutubeIframe(cur, ytFallbackVideoIdsRef.current[0]);
-        } else {
-          setIsLoadingAudio(false);
-          setIsPlaying(false);
-          setAudioError('Full official stream unavailable for this track yet');
-        }
+        setIsLoadingAudio(false);
+        setIsPlaying(false);
+        setAudioError('Full official stream unavailable for this track yet');
+        showToast('Stream unavailable for this track');
       }
     };
 
@@ -887,7 +884,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       delete window.__onNativeMediaState;
       delete window.__onNativeMediaAction;
     };
-  }, [advanceToNextTrack, fallbackToYoutubeIframe, startPlaybackImmediatelyOnTap]);
+  }, [advanceToNextTrack, showToast, startPlaybackImmediatelyOnTap]);
 
   useEffect(() => {
     const audio = document.createElement('audio');
@@ -1188,10 +1185,22 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const resolved = await getTrackUrlForQuality(currentTrack, audioQualityRef.current);
       if (cancelled) return;
 
+      const nativeBridge = getNativeBridge();
       const useYoutubeIframe =
         resolved.playbackMode === 'youtube_iframe' || (!resolved.url && Boolean(resolved.youtubeVideoId));
 
-      if (useYoutubeIframe && resolved.youtubeVideoId) {
+      // In Android APK, NEVER fall back to silent youtube_iframe; resolve direct audio URL for MediaPlaybackService
+      if (nativeBridge && useYoutubeIframe && resolved.youtubeVideoId) {
+        const ytStreams = await resolveYouTubeAudioStreams(resolved.youtubeVideoId);
+        if (cancelled) return;
+        if (ytStreams.length > 0) {
+          resolved.playbackMode = 'audio';
+          resolved.url = ytStreams[0];
+          resolved.fallbackUrls = ytStreams.slice(1);
+        }
+      }
+
+      if (!nativeBridge && useYoutubeIframe && resolved.youtubeVideoId) {
         activeEngineRef.current = 'youtube_iframe';
         fallbackUrlsRef.current = [];
         fallbackIdxRef.current = 0;
@@ -1293,7 +1302,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       // === NATIVE ANDROID APK ENGINE ===
-      const nativeBridge = getNativeBridge();
       if (nativeBridge && primaryNativeUrl.startsWith('http')) {
         activeEngineRef.current = 'native_android';
         try {
