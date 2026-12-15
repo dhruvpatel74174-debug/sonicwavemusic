@@ -96,7 +96,6 @@ function wrapWithEdgeStreamProxy(rawUrl: string): string {
   return `${origin}/api/stream?proxy=${encodeURIComponent(rawUrl)}`;
 }
 
-// 1-second silent WAV data URI for instant synchronous iOS Safari / Chrome audio unlock on user tap
 const SILENT_UNLOCK_WAV =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
@@ -277,7 +276,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, []);
 
-  // Synchronously unlock HTML5 <audio> on the user's tap gesture (fixes iOS Safari & Chrome 0:00 autoplay stalls)
   const unlockBrowserAudioElement = useCallback(() => {
     if (getNativeBridge() || webAudioUnlockedRef.current) return;
     const audio = audioRef.current;
@@ -601,7 +599,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     try {
       const resolved = await getTrackUrlForQuality(nextCandidate, audioQualityRef.current);
       if (resolved.playbackMode === 'audio' && resolved.url && prefetchAudioRef.current) {
-        prefetchAudioRef.current.src = resolved.url;
+        prefetchAudioRef.current.src = wrapWithEdgeStreamProxy(resolved.url);
         prefetchAudioRef.current.preload = 'metadata';
         prefetchAudioRef.current.load();
       }
@@ -1257,7 +1255,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setCurrentTrack((prev) => (prev && prev.id === hydratedTrack.id ? hydratedTrack : prev));
       }
 
-      // Native Android APK path (untouched)
+      // === NATIVE ANDROID APK ENGINE (100% UNTOUCHED) ===
       const nativeBridge = getNativeBridge();
       if (nativeBridge && src.startsWith('http')) {
         activeEngineRef.current = 'native_android';
@@ -1281,10 +1279,22 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       }
 
-      // Web Browser (Android Chrome & iOS Safari) path with fast 1.5s fallback to edge proxy
+      // === WEB BROWSER (CHROME & iOS SAFARI) ENGINE ===
       activeEngineRef.current = 'audio';
       backgroundAudioKeepAlive.stop();
-      audio.src = src;
+
+      // Use edge audio proxy first on web browsers so CORS/range headers never silence <audio>
+      const webPrimaryUrl =
+        !currentTrack.isLocal && src.startsWith('https://')
+          ? wrapWithEdgeStreamProxy(src)
+          : src;
+      const webBackups = [src, ...fallbackUrlsRef.current].filter(
+        (u, idx, arr) => Boolean(u) && u !== webPrimaryUrl && arr.indexOf(u) === idx
+      );
+      fallbackUrlsRef.current = webBackups;
+      fallbackIdxRef.current = 0;
+
+      audio.src = webPrimaryUrl;
       audio.playbackRate = playbackSpeedRef.current;
       audio.load();
 
@@ -1309,7 +1319,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
             void fallbackToYoutubeIframe(hydratedTrack, resolved.youtubeVideoId);
           }
-        }, 1500);
+        }, 1800);
       }
 
       try {
@@ -1416,9 +1426,11 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           if (isPlayingRef.current) {
             userPausedRef.current = true;
             youtubeIframeController.pause();
+            setIsPlaying(false);
           } else {
             userPausedRef.current = false;
             youtubeIframeController.play();
+            setIsPlaying(true);
           }
           return;
         }
@@ -1512,6 +1524,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (isPlayingRef.current) {
         userPausedRef.current = true;
         youtubeIframeController.pause();
+        backgroundAudioKeepAlive.stop();
         setIsPlaying(false);
       } else {
         userPausedRef.current = false;
@@ -1534,6 +1547,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     } else {
       userPausedRef.current = true;
       audio.pause();
+      setIsPlaying(false);
     }
   }, [unlockBrowserAudioElement]);
 
@@ -1879,20 +1893,23 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           return;
         }
 
-        if (audio && activeEngineRef.current === 'audio' && nextUrl && nextUrl !== audio.src) {
-          const wasPlaying = !audio.paused;
-          const resumeAt = audio.currentTime || 0;
-          audio.src = nextUrl;
-          audio.load();
-          const onLoaded = () => {
-            audio.currentTime = Math.min(resumeAt, audio.duration || resumeAt);
-            audio.playbackRate = playbackSpeedRef.current;
-            if (wasPlaying) {
-              void audio.play().catch(() => {});
-            }
-            audio.removeEventListener('loadedmetadata', onLoaded);
-          };
-          audio.addEventListener('loadedmetadata', onLoaded);
+        if (audio && activeEngineRef.current === 'audio' && nextUrl) {
+          const proxiedNext = wrapWithEdgeStreamProxy(nextUrl);
+          if (proxiedNext !== audio.src) {
+            const wasPlaying = !audio.paused;
+            const resumeAt = audio.currentTime || 0;
+            audio.src = proxiedNext;
+            audio.load();
+            const onLoaded = () => {
+              audio.currentTime = Math.min(resumeAt, audio.duration || resumeAt);
+              audio.playbackRate = playbackSpeedRef.current;
+              if (wasPlaying) {
+                void audio.play().catch(() => {});
+              }
+              audio.removeEventListener('loadedmetadata', onLoaded);
+            };
+            audio.addEventListener('loadedmetadata', onLoaded);
+          }
         }
       }
     },
@@ -2014,6 +2031,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setIsPlaying(false);
       } else if (audioRef.current) {
         audioRef.current.pause();
+        setIsPlaying(false);
       }
     });
 
