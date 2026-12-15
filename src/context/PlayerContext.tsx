@@ -190,7 +190,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const prefetchAudioRef = useRef<HTMLAudioElement | null>(null);
   const prefetchedTrackIdRef = useRef<string | null>(null);
-  const fadeRafRef = useRef<number | null>(null);
   const audioStallTimerRef = useRef<number | null>(null);
   const fallbackUrlsRef = useRef<string[]>([]);
   const fallbackIdxRef = useRef<number>(0);
@@ -385,52 +384,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     isPlayingRef.current = isPlaying;
   }, [isPlaying]);
 
-  const cancelAudioFade = useCallback(() => {
-    if (fadeRafRef.current !== null) {
-      window.cancelAnimationFrame(fadeRafRef.current);
-      fadeRafRef.current = null;
-    }
-  }, []);
-
-  const fadeInNativeAudio = useCallback(
-    (audio: HTMLAudioElement) => {
-      cancelAudioFade();
-      const targetVol = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
-      if (targetVol <= 0.01) {
-        audio.volume = targetVol;
-        return;
-      }
-
-      let startTime: number | null = null;
-      const durationMs = 40;
-      audio.volume = 0;
-
-      const step = (now: number) => {
-        if (!audioRef.current || audioRef.current !== audio || audio.paused) {
-          fadeRafRef.current = null;
-          return;
-        }
-        if (startTime === null) {
-          startTime = now;
-        }
-        const liveTarget = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
-        const elapsed = Math.max(0, now - startTime);
-        const progress = Math.min(1, Math.max(0, elapsed / durationMs));
-        const nextVol = Math.min(1, Math.max(0, liveTarget * progress));
-        audio.volume = Number.isFinite(nextVol) ? nextVol : liveTarget;
-        if (progress < 1) {
-          fadeRafRef.current = window.requestAnimationFrame(step);
-        } else {
-          audio.volume = liveTarget;
-          fadeRafRef.current = null;
-        }
-      };
-
-      fadeRafRef.current = window.requestAnimationFrame(step);
-    },
-    [cancelAudioFade]
-  );
-
   const fallbackToYoutubeIframe = useCallback(
     async (track: Track, explicitVideoId?: string) => {
       const audio = audioRef.current;
@@ -575,7 +528,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     try {
       const resolved = await getTrackUrlForQuality(nextCandidate, audioQualityRef.current);
       if (resolved.playbackMode === 'audio' && resolved.url && prefetchAudioRef.current) {
-        prefetchAudioRef.current.src = resolved.url;
+        prefetchAudioRef.current.src = wrapWithEdgeStreamProxy(resolved.url);
         prefetchAudioRef.current.preload = 'metadata';
         prefetchAudioRef.current.load();
       }
@@ -859,7 +812,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     audio.setAttribute('playsinline', 'true');
     audio.setAttribute('webkit-playsinline', 'true');
     audio.style.display = 'none';
-    audio.volume = Math.min(1, Math.max(0, volumeRef.current));
+    audio.volume = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
     if (document.body) {
       document.body.appendChild(audio);
     }
@@ -897,12 +850,12 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       userPausedRef.current = false;
       clearAudioStallTimer();
       consecutiveSkipCountRef.current = 0;
+      audio.volume = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
       setIsPlaying(true);
       setIsLoadingAudio(false);
       setAudioError(null);
       audio.playbackRate = playbackSpeedRef.current;
       backgroundAudioKeepAlive.stop();
-      fadeInNativeAudio(audio);
       if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
         try {
           navigator.mediaSession.playbackState = 'playing';
@@ -913,12 +866,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     };
     const handleSeeked = () => {
-      if (!audio.paused && activeEngineRef.current === 'audio') {
-        fadeInNativeAudio(audio);
-      }
+      audio.volume = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
     };
     const handlePause = () => {
-      cancelAudioFade();
       setIsPlaying(false);
       if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
         try {
@@ -979,7 +929,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     return () => {
       clearAudioStallTimer();
-      cancelAudioFade();
       audio.pause();
       audio.src = '';
       if (audio.parentNode) {
@@ -1001,9 +950,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, [
     advanceToNextTrack,
-    cancelAudioFade,
     clearAudioStallTimer,
-    fadeInNativeAudio,
     fallbackToYoutubeIframe,
     prefetchUpcomingTrack,
     syncMediaSessionPosition,
@@ -1098,7 +1045,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setCurrentTime(0);
     setDuration(currentTrack.duration || 0);
 
-    cancelAudioFade();
     audio.pause();
     youtubeIframeController.stop();
     backgroundAudioKeepAlive.stop();
@@ -1244,10 +1190,22 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       }
 
-      // === WEB BROWSER (CHROME & iOS SAFARI) DIRECT <AUDIO> ENGINE ===
+      // === WEB BROWSER (CHROME & iOS SAFARI) ENGINE ===
+      // Prioritize edge proxy (/api/stream?proxy=...) with Referer headers so mobile browsers play real audio with sound
       activeEngineRef.current = 'audio';
       backgroundAudioKeepAlive.stop();
-      audio.src = src;
+      const proxiedPrimary =
+        !currentTrack.isLocal && src.startsWith('https://')
+          ? wrapWithEdgeStreamProxy(src)
+          : src;
+      const webQueue = [proxiedPrimary, src, ...fallbackUrlsRef.current].filter(
+        (u, i, arr) => Boolean(u) && arr.indexOf(u) === i
+      );
+      fallbackUrlsRef.current = webQueue.slice(1);
+      fallbackIdxRef.current = 0;
+
+      audio.volume = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
+      audio.src = webQueue[0];
       audio.playbackRate = playbackSpeedRef.current;
       audio.load();
 
@@ -1272,7 +1230,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
             void fallbackToYoutubeIframe(hydratedTrack, resolved.youtubeVideoId);
           }
-        }, 4500);
+        }, 2500);
       }
 
       try {
@@ -1281,6 +1239,19 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         recordRecentlyPlayed(hydratedTrack);
       } catch {
         clearAudioStallTimer();
+        if (!cancelled && fallbackIdxRef.current < fallbackUrlsRef.current.length) {
+          const nextUrl = fallbackUrlsRef.current[fallbackIdxRef.current];
+          fallbackIdxRef.current += 1;
+          if (nextUrl) {
+            audio.src = nextUrl;
+            audio.load();
+            try {
+              await audio.play();
+              recordRecentlyPlayed(hydratedTrack);
+              return;
+            } catch {}
+          }
+        }
         if (!cancelled && !currentTrack.isLocal) {
           void fallbackToYoutubeIframe(hydratedTrack, resolved.youtubeVideoId);
         } else {
@@ -1300,7 +1271,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [currentTrack?.id, playNonce]);
 
   useEffect(() => {
-    cancelAudioFade();
     const effectiveVol = isMuted ? 0 : Math.min(1, Math.max(0, volume));
     if (audioRef.current) {
       audioRef.current.volume = effectiveVol;
@@ -1312,7 +1282,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } catch {}
     }
     youtubeIframeController.setVolume(volume, isMuted);
-  }, [volume, isMuted, cancelAudioFade]);
+  }, [volume, isMuted]);
 
   useEffect(() => {
     if (sleepTimerMode === 'off' || sleepTimerMode === 'end_of_track') {
@@ -1819,20 +1789,23 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           return;
         }
 
-        if (audio && activeEngineRef.current === 'audio' && nextUrl && nextUrl !== audio.src) {
-          const wasPlaying = !audio.paused;
-          const resumeAt = audio.currentTime || 0;
-          audio.src = nextUrl;
-          audio.load();
-          const onLoaded = () => {
-            audio.currentTime = Math.min(resumeAt, audio.duration || resumeAt);
-            audio.playbackRate = playbackSpeedRef.current;
-            if (wasPlaying) {
-              void audio.play().catch(() => {});
-            }
-            audio.removeEventListener('loadedmetadata', onLoaded);
-          };
-          audio.addEventListener('loadedmetadata', onLoaded);
+        if (audio && activeEngineRef.current === 'audio' && nextUrl) {
+          const proxiedNext = wrapWithEdgeStreamProxy(nextUrl);
+          if (proxiedNext !== audio.src) {
+            const wasPlaying = !audio.paused;
+            const resumeAt = audio.currentTime || 0;
+            audio.src = proxiedNext;
+            audio.load();
+            const onLoaded = () => {
+              audio.currentTime = Math.min(resumeAt, audio.duration || resumeAt);
+              audio.playbackRate = playbackSpeedRef.current;
+              if (wasPlaying) {
+                void audio.play().catch(() => {});
+              }
+              audio.removeEventListener('loadedmetadata', onLoaded);
+            };
+            audio.addEventListener('loadedmetadata', onLoaded);
+          }
         }
       }
     },
@@ -2221,4 +2194,3 @@ export function usePlayer(): PlayerContextValue {
 export function usePlayerProgress(): PlayerProgressValue {
   return useContext(PlayerProgressContext);
 }
-
