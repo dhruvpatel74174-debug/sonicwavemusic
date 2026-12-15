@@ -295,7 +295,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
     toastTimerRef.current = window.setTimeout(() => {
       setToastMessage(null);
-    }, 2600);
+    }, 3200);
   }, []);
 
   const currentTrackRef = useRef(currentTrack);
@@ -357,6 +357,8 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       activeEngineRef.current = 'native_android';
       fallbackUrlsRef.current = backups;
       fallbackIdxRef.current = 0;
+      const isProxy = primaryUrl.includes('/api/stream?proxy=');
+      showToast(`ExoPlayer: ${isProxy ? 'YT-Proxy' : 'Direct'} -> ${track.title}`);
       try {
         bridge.setVolume(isMutedRef.current ? 0 : volumeRef.current);
         bridge.setPlaybackSpeed(playbackSpeedRef.current);
@@ -368,9 +370,11 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           upgradeToHttpsUrl(track.image, true) || '',
           track.duration || 0
         );
-      } catch {}
+      } catch (err) {
+        showToast(`ExoPlayer Call Err: ${String(err)}`);
+      }
     },
-    [haltAllOtherEnginesExcept]
+    [haltAllOtherEnginesExcept, showToast]
   );
 
   const startPlaybackImmediatelyOnTap = useCallback(
@@ -847,6 +851,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           fallbackIdxRef.current += 1;
           if (nextUrl) {
             setIsLoadingAudio(true);
+            showToast(`ExoPlayer retry #${fallbackIdxRef.current}`);
             bridge.playStream(
               nextUrl,
               cur.title,
@@ -858,6 +863,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             return;
           }
         }
+        showToast('ExoPlayer error -> YouTube fallback');
         if (cur) {
           void fallbackToYoutubeIframe(cur, ytFallbackVideoIdsRef.current[0]);
         } else {
@@ -953,6 +959,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     advanceToNextTrack,
     fallbackToYoutubeIframe,
     haltAllOtherEnginesExcept,
+    showToast,
     startNativeTrack,
     startPlaybackImmediatelyOnTap,
   ]);
@@ -1256,7 +1263,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       const nativeBridge = getNativeBridge();
 
-      // In Android APK, try routing YouTube/BGM/Phonk audio streams to native background service first
+      // In Android APK, route YouTube/BGM/Phonk audio streams to ExoPlayer native background service
       if (nativeBridge && !resolved.url && resolved.youtubeVideoId) {
         const ytStreams = await resolveYouTubeAudioStreams(resolved.youtubeVideoId);
         if (cancelled) return;
@@ -1264,6 +1271,8 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           resolved.playbackMode = 'audio';
           resolved.url = ytStreams[0];
           resolved.fallbackUrls = ytStreams.slice(1);
+        } else {
+          showToast(`No YT audio stream for ${currentTrack.title}`);
         }
       }
 
@@ -1378,7 +1387,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setCurrentTrack((prev) => (prev && prev.id === hydratedTrack.id ? hydratedTrack : prev));
       }
 
-      // === NATIVE ANDROID APK ENGINE ===
+      // === NATIVE ANDROID APK ENGINE (ExoPlayer) ===
       if (nativeBridge && primaryNativeUrl.startsWith('http')) {
         startNativeTrack(nativeBridge, hydratedTrack, primaryNativeUrl, nativeFallbacks);
         recordRecentlyPlayed(hydratedTrack);
@@ -1460,7 +1469,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         window.clearTimeout(skipTimer);
       }
     };
-  }, [currentTrack?.id, playNonce, haltAllOtherEnginesExcept, startNativeTrack]);
+  }, [currentTrack?.id, playNonce, haltAllOtherEnginesExcept, showToast, startNativeTrack]);
 
   useEffect(() => {
     const effectiveVol = isMuted ? 0 : Math.min(1, Math.max(0, volume));
