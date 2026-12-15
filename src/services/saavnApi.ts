@@ -38,6 +38,13 @@ const FALLBACK_BASE = 'https://saavn.sumit.co/api';
 
 let primaryDownUntil = 0;
 
+function getEdgeApiBase(): string {
+  if (typeof window !== 'undefined' && window.location.origin.startsWith('http')) {
+    return window.location.origin;
+  }
+  return 'https://sonicwavemusic-2b6.pages.dev';
+}
+
 interface RawImage {
   quality?: string;
   url?: string;
@@ -383,7 +390,47 @@ export async function searchJioSaavnSongs(
 export async function searchYouTubeMusic(query: string): Promise<Track[]> {
   const cleaned = query.trim();
   if (!cleaned) return [];
-  const audioQuery = cleaned.toLowerCase().includes('audio') ? cleaned : `${cleaned} official audio`;
+
+  // 1. Primary: Cloudflare Edge Music/BGM/Phonk Search (filters out trailers, teasers, reactions)
+  try {
+    const edgeData = await fetchJsonWithTimeout(
+      `${getEdgeApiBase()}/api/stream?search=${encodeURIComponent(cleaned)}`,
+      5500,
+      true
+    );
+    const edgeTracks = Array.isArray(edgeData?.tracks) ? edgeData.tracks : [];
+    if (edgeTracks.length > 0) {
+      const mapped: Track[] = [];
+      for (const item of edgeTracks) {
+        const videoId = String(item?.videoId || '');
+        if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) continue;
+        const rawTitle = String(item?.title || '');
+        const title = cleanOfficialTitle(rawTitle) || rawTitle || 'Untitled';
+        const uploader = decodeHtml(String(item?.artist || 'YouTube Music'));
+        mapped.push({
+          id: `yt_${videoId}`,
+          title,
+          album: 'YouTube Music',
+          artists: [{ id: `name:${uploader.toLowerCase()}`, name: uploader }],
+          artistText: uploader,
+          duration: Number(item?.duration || 0),
+          image: upgradeToHttpsUrl(item?.image) || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+          audioUrl: '',
+          source: 'youtube',
+          qualityLabel: 'HQ Stream',
+          videoId,
+          needsResolve: true,
+        });
+      }
+      if (mapped.length > 0) return mapped;
+    }
+  } catch {}
+
+  // 2. Fallback: Piped & Invidious mirrors
+  const hasMusicHint = /\b(song|audio|music|bgm|theme|ost|phonk|remix|lofi|instrumental)\b/i.test(
+    cleaned
+  );
+  const audioQuery = hasMusicHint ? cleaned : `${cleaned} official audio`;
 
   const pipedPromises = PIPED_MIRRORS.slice(0, 2).map(async (mirror): Promise<Track[]> => {
     const json = await fetchJsonWithTimeout(
@@ -456,35 +503,6 @@ export async function searchYouTubeMusic(query: string): Promise<Track[]> {
   try {
     return await Promise.any([...pipedPromises, ...invPromises]);
   } catch {
-    try {
-      const apiBase =
-        typeof window !== 'undefined' && window.location.origin.startsWith('http')
-          ? window.location.origin
-          : 'https://sonicwavemusic-2b6.pages.dev';
-      const edgeRes = await fetchJsonWithTimeout(
-        `${apiBase}/api/stream?q=${encodeURIComponent(audioQuery)}`,
-        4500,
-        true
-      );
-      if (edgeRes?.videoId && /^[a-zA-Z0-9_-]{11}$/.test(edgeRes.videoId)) {
-        return [
-          {
-            id: `yt_${edgeRes.videoId}`,
-            title: cleanOfficialTitle(cleaned) || cleaned,
-            album: 'YouTube Music',
-            artists: [{ id: 'name:youtube', name: 'YouTube Music' }],
-            artistText: 'YouTube Music',
-            duration: 0,
-            image: `https://i.ytimg.com/vi/${edgeRes.videoId}/hqdefault.jpg`,
-            audioUrl: '',
-            source: 'youtube',
-            qualityLabel: 'HQ Stream',
-            videoId: edgeRes.videoId,
-            needsResolve: true,
-          },
-        ];
-      }
-    } catch {}
     return [];
   }
 }
@@ -493,13 +511,9 @@ export async function resolveYouTubeAudioStreams(videoId: string): Promise<strin
   if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return [];
 
   try {
-    const apiBase =
-      typeof window !== 'undefined' && window.location.origin.startsWith('http')
-        ? window.location.origin
-        : 'https://sonicwavemusic-2b6.pages.dev';
     const edgeData = await fetchJsonWithTimeout(
-      `${apiBase}/api/stream?v=${encodeURIComponent(videoId)}`,
-      4500,
+      `${getEdgeApiBase()}/api/stream?v=${encodeURIComponent(videoId)}`,
+      5000,
       true
     );
     if (Array.isArray(edgeData?.urls) && edgeData.urls.length > 0) {
@@ -990,6 +1004,7 @@ export async function resolvePlayableStream(
       : '';
   const fullQuery = `${searchTitle} ${artistName}`.trim();
 
+  // Try matching official 320kbps JioSaavn stream first so background & lock screen play natively
   for (const q of [fullQuery, searchTitle]) {
     if (!q) continue;
     try {
@@ -998,9 +1013,14 @@ export async function resolvePlayableStream(
         (cand) => !DERIVATIVE_KEYWORDS.some((kw) => cand.title.toLowerCase().includes(kw))
       );
       const bestMatch =
-        nonDerivative.find((cand) => computeTitleSimilarity(searchTitle, cand.title) >= 0.45) ||
-        nonDerivative[0] ||
-        saavnMatches[0];
+        nonDerivative.find((cand) => computeTitleSimilarity(searchTitle, cand.title) >= 0.65) ||
+        (artistName
+          ? nonDerivative.find(
+              (cand) =>
+                computeTitleSimilarity(searchTitle, cand.title) >= 0.45 &&
+                artistsMatchStrictly([artistName], cand.artistText)
+            )
+          : undefined);
 
       if (bestMatch) {
         const chosenUrl = preferHigh
@@ -1131,7 +1151,9 @@ export function rankSongsForQuery(
   const rawQueryNorm = normalizeForMatch(rawQuery);
   const queryNoPrefix = stripLeadingHonorific(queryNorm);
   const queryLower = rawQuery.toLowerCase();
-  const queryWantsDerivative = DERIVATIVE_KEYWORDS.some((kw) => queryLower.includes(kw));
+  const queryWantsDerivative =
+    DERIVATIVE_KEYWORDS.some((kw) => queryLower.includes(kw)) ||
+    /\b(bgm|theme|ost|phonk|instrumental|score|soundtrack)\b/i.test(queryLower);
 
   const scored = tracks
     .filter((t) => isTrackPlayable(t))
@@ -1210,9 +1232,9 @@ export function rankSongsForQuery(
           const tokPhon = toPhoneticKey(tok);
           return combined.includes(tok) || (tokPhon.length >= 3 && combinedPhon.includes(tokPhon));
         }).length;
-        score += (matchedTokens / queryTokens.length) * 135;
+        score += (matchedTokens / queryTokens.length) * 145;
         if (matchedTokens === queryTokens.length) {
-          score += 60;
+          score += 75;
         }
       }
 
@@ -1248,9 +1270,9 @@ export function rankSongsForQuery(
         score += isStrongTitleMatch || isStrongArtistMatch ? 120 : 65;
       }
       if (track.source === 'saavn' && track.qualityLabel === '320kbps') {
-        score += 44;
+        score += 65;
       } else if (track.source === 'youtube') {
-        score += isStrongTitleMatch || isStrongArtistMatch ? 65 : 18;
+        score += isStrongTitleMatch || isStrongArtistMatch ? 75 : 30;
       }
 
       if (isStrongTitleMatch || isStrongArtistMatch) {
@@ -1258,7 +1280,7 @@ export function rankSongsForQuery(
         else if (track.year === '2025') score += 38;
 
         const isSouthOrIndieArtist =
-          /\b(sai abhyankkar|anirudh|santhosh narayanan|gv prakash|g\.?v\.?\s*prakash|yuvan|thaman|devi sri prasad|sushin shyam|hesham abdul wahab|paal dabba|ar rahman|a\.?r\.?\s*rahman)\b/i.test(
+          /\b(sai abhyankkar|anirudh|santhosh narayanan|gv prakash|g\.?v\.?\s*prakash|yuvan|thaman|devi sri prasad|sushin shyam|hesham abdul wahab|paal dabba|ar rahman|a\.?r\.?\s*rahman|shashwat sachdev)\b/i.test(
             allArtistsNorm
           );
         if (
