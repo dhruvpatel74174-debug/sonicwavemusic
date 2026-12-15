@@ -292,7 +292,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
     toastTimerRef.current = window.setTimeout(() => {
       setToastMessage(null);
-    }, 3200);
+    }, 2600);
   }, []);
 
   const currentTrackRef = useRef(currentTrack);
@@ -327,6 +327,29 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       nativeStallTimerRef.current = null;
     }
   }, []);
+
+  // Immediately stop EVERY playback engine on tap so old song never bleeds into new song
+  const silenceAllEnginesImmediately = useCallback(() => {
+    clearAudioStallTimer();
+    clearNativeStallTimer();
+    const bridge = getNativeBridge();
+    if (bridge) {
+      try {
+        bridge.pause();
+      } catch {}
+    }
+    try {
+      youtubeIframeController.stop();
+    } catch {}
+    try {
+      backgroundAudioKeepAlive.stop();
+    } catch {}
+    if (audioRef.current) {
+      try {
+        audioRef.current.pause();
+      } catch {}
+    }
+  }, [clearAudioStallTimer, clearNativeStallTimer]);
 
   const haltAllOtherEnginesExcept = useCallback(
     (keep: 'native_android' | 'audio' | 'youtube_iframe') => {
@@ -364,15 +387,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       fallbackUrlsRef.current = backups;
       fallbackIdxRef.current = 0;
 
-      const host = (() => {
-        try {
-          return new URL(primaryUrl).hostname;
-        } catch {
-          return 'stream';
-        }
-      })();
-      showToast(`ExoPlayer -> ${host}`);
-
       nativeStallTimerRef.current = window.setTimeout(() => {
         if (
           activeEngineRef.current === 'native_android' &&
@@ -397,7 +411,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
           }
         }
-      }, 5500);
+      }, 4500);
 
       try {
         bridge.setVolume(isMutedRef.current ? 0 : volumeRef.current);
@@ -412,11 +426,14 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         );
       } catch {}
     },
-    [clearNativeStallTimer, haltAllOtherEnginesExcept, showToast]
+    [clearNativeStallTimer, haltAllOtherEnginesExcept]
   );
 
   const startPlaybackImmediatelyOnTap = useCallback(
     (track: Track) => {
+      // Stop any currently playing song immediately upon tap
+      silenceAllEnginesImmediately();
+
       const rawDirect =
         audioQualityRef.current === 'saver'
           ? track.audioUrlSaver || track.audioUrl || track.audioUrlHigh
@@ -437,8 +454,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           }
           syncStartedTrackIdRef.current = track.id;
           startNativeTrack(bridge, track, primary, rawFallbacks);
-        } else {
-          haltAllOtherEnginesExcept('native_android');
         }
         return;
       }
@@ -447,7 +462,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!audio || track.isLocal) return;
       if (!safeDirect || !safeDirect.startsWith('http')) return;
 
-      haltAllOtherEnginesExcept('audio');
       const proxiedPrimary = wrapWithEdgeStreamProxy(safeDirect);
       const rawFallbacks = (track.fallbackAudioUrls || [])
         .map((u) => upgradeToHttpsUrl(u, true))
@@ -470,7 +484,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       audio.load();
       void audio.play().catch(() => {});
     },
-    [haltAllOtherEnginesExcept, startNativeTrack]
+    [silenceAllEnginesImmediately, startNativeTrack]
   );
 
   const syncMediaSessionPosition = useCallback(
@@ -576,6 +590,28 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
+      // Sync track title & poster to native notification bar even when YouTube iframe plays
+      const bridge = getNativeBridge();
+      if (bridge) {
+        try {
+          bridge.playStream(
+            'about:blank',
+            track.title,
+            track.artistText,
+            track.localizedSubtitle || track.album || 'SonicWave',
+            upgradeToHttpsUrl(track.image, true) || '',
+            track.duration || 0
+          );
+          window.setTimeout(() => {
+            if (activeEngineRef.current === 'youtube_iframe') {
+              try {
+                bridge.pause();
+              } catch {}
+            }
+          }, 120);
+        } catch {}
+      }
+
       ytFallbackVideoIdsRef.current = extraVids;
       ytFallbackIdxRef.current = 0;
 
@@ -625,13 +661,11 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (safeDirect) {
         const rawFallbacks = (track.fallbackAudioUrls || [])
           .map((u) => upgradeToHttpsUrl(u, true))
-          .filter((u): u is string => Boolean(u));
+          .filter((u): u is string => Boolean(u) && u !== safeDirect);
 
         const orderedFallbacks: string[] = [];
         for (const u of rawFallbacks) {
-          if (u !== safeDirect && !orderedFallbacks.includes(u)) {
-            orderedFallbacks.push(u);
-          }
+          if (!orderedFallbacks.includes(u)) orderedFallbacks.push(u);
         }
         const proxiedDirect = wrapWithEdgeStreamProxy(safeDirect);
         if (proxiedDirect !== safeDirect && !orderedFallbacks.includes(proxiedDirect)) {
@@ -639,9 +673,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
         for (const u of rawFallbacks) {
           const proxied = wrapWithEdgeStreamProxy(u);
-          if (!orderedFallbacks.includes(proxied)) {
-            orderedFallbacks.push(proxied);
-          }
+          if (!orderedFallbacks.includes(proxied)) orderedFallbacks.push(proxied);
         }
 
         return {
@@ -895,7 +927,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           fallbackIdxRef.current += 1;
           if (nextUrl) {
             setIsLoadingAudio(true);
-            showToast(`ExoPlayer retry #${fallbackIdxRef.current}`);
             bridge.playStream(
               nextUrl,
               cur.title,
@@ -907,7 +938,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             return;
           }
         }
-        showToast('ExoPlayer failed -> YT Iframe');
         if (cur) {
           void fallbackToYoutubeIframe(cur, ytFallbackVideoIdsRef.current[0]);
         } else {
@@ -1004,7 +1034,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     clearNativeStallTimer,
     fallbackToYoutubeIframe,
     haltAllOtherEnginesExcept,
-    showToast,
     startNativeTrack,
     startPlaybackImmediatelyOnTap,
   ]);
@@ -1308,7 +1337,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       const nativeBridge = getNativeBridge();
 
-      // In Android APK, route YouTube/BGM/Phonk audio streams to ExoPlayer native background service
       if (nativeBridge && !resolved.url && resolved.youtubeVideoId) {
         const ytStreams = await resolveYouTubeAudioStreams(resolved.youtubeVideoId);
         if (cancelled) return;
@@ -1316,8 +1344,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           resolved.playbackMode = 'audio';
           resolved.url = ytStreams[0];
           resolved.fallbackUrls = ytStreams.slice(1);
-        } else {
-          showToast(`No stream URL for ${currentTrack.title}`);
         }
       }
 
