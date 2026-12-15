@@ -104,12 +104,9 @@ function wrapWithEdgeStreamProxy(rawUrl: string): string {
   return `${origin}/api/stream?proxy=${encodeURIComponent(rawUrl)}`;
 }
 
+// Pass direct stream URL first so Android ExoPlayer uses the phone's own IP (avoids Cloudflare 403)
 function toNativeStreamUrl(rawUrl: string): string {
-  if (!rawUrl) return '';
-  if (rawUrl.includes('googlevideo.com')) {
-    return wrapWithEdgeStreamProxy(rawUrl);
-  }
-  return rawUrl;
+  return rawUrl || '';
 }
 
 interface PlayerContextValue {
@@ -208,6 +205,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const prefetchedTrackIdRef = useRef<string | null>(null);
   const syncStartedTrackIdRef = useRef<string | null>(null);
   const audioStallTimerRef = useRef<number | null>(null);
+  const nativeStallTimerRef = useRef<number | null>(null);
   const fallbackUrlsRef = useRef<string[]>([]);
   const fallbackIdxRef = useRef<number>(0);
   const activeEngineRef = useRef<'native_android' | 'audio' | 'youtube_iframe'>('audio');
@@ -295,7 +293,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
     toastTimerRef.current = window.setTimeout(() => {
       setToastMessage(null);
-    }, 3200);
+    }, 2600);
   }, []);
 
   const currentTrackRef = useRef(currentTrack);
@@ -324,9 +322,17 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, []);
 
+  const clearNativeStallTimer = useCallback(() => {
+    if (nativeStallTimerRef.current !== null) {
+      window.clearTimeout(nativeStallTimerRef.current);
+      nativeStallTimerRef.current = null;
+    }
+  }, []);
+
   const haltAllOtherEnginesExcept = useCallback(
     (keep: 'native_android' | 'audio' | 'youtube_iframe') => {
       if (keep !== 'native_android') {
+        clearNativeStallTimer();
         const bridge = getNativeBridge();
         if (bridge) {
           try {
@@ -348,17 +354,44 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         } catch {}
       }
     },
-    []
+    [clearNativeStallTimer]
   );
 
   const startNativeTrack = useCallback(
     (bridge: NativeAndroidMediaBridge, track: Track, primaryUrl: string, backups: string[]) => {
       haltAllOtherEnginesExcept('native_android');
+      clearNativeStallTimer();
       activeEngineRef.current = 'native_android';
       fallbackUrlsRef.current = backups;
       fallbackIdxRef.current = 0;
-      const isProxy = primaryUrl.includes('/api/stream?proxy=');
-      showToast(`ExoPlayer: ${isProxy ? 'YT-Proxy' : 'Direct'} -> ${track.title}`);
+
+      // If ExoPlayer stalls buffering for >5.5s, try next backup URL automatically
+      nativeStallTimerRef.current = window.setTimeout(() => {
+        if (
+          activeEngineRef.current === 'native_android' &&
+          currentTrackRef.current?.id === track.id &&
+          currentTimeRef.current < 0.3
+        ) {
+          const nextBackups = fallbackUrlsRef.current;
+          if (fallbackIdxRef.current < nextBackups.length) {
+            const nextUrl = nextBackups[fallbackIdxRef.current];
+            fallbackIdxRef.current += 1;
+            if (nextUrl) {
+              try {
+                bridge.playStream(
+                  nextUrl,
+                  track.title,
+                  track.artistText,
+                  track.localizedSubtitle || track.album || 'SonicWave',
+                  upgradeToHttpsUrl(track.image, true) || '',
+                  track.duration || 0
+                );
+              } catch {}
+            }
+          }
+        }
+      }, 5500);
+
       try {
         bridge.setVolume(isMutedRef.current ? 0 : volumeRef.current);
         bridge.setPlaybackSpeed(playbackSpeedRef.current);
@@ -370,11 +403,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           upgradeToHttpsUrl(track.image, true) || '',
           track.duration || 0
         );
-      } catch (err) {
-        showToast(`ExoPlayer Call Err: ${String(err)}`);
-      }
+      } catch {}
     },
-    [haltAllOtherEnginesExcept, showToast]
+    [clearNativeStallTimer, haltAllOtherEnginesExcept]
   );
 
   const startPlaybackImmediatelyOnTap = useCallback(
@@ -822,6 +853,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (Number.isFinite(posSec) && posSec >= 0) {
         currentTimeRef.current = posSec;
         setCurrentTime(posSec);
+        if (posSec > 0.2) {
+          clearNativeStallTimer();
+        }
       }
       if (Number.isFinite(durSec) && durSec > 0) {
         durationRef.current = durSec;
@@ -829,6 +863,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       if (state === 'playing') {
+        clearNativeStallTimer();
         haltAllOtherEnginesExcept('native_android');
         userPausedRef.current = false;
         consecutiveSkipCountRef.current = 0;
@@ -841,8 +876,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } else if (state === 'buffering') {
         setIsLoadingAudio(true);
       } else if (state === 'ended') {
+        clearNativeStallTimer();
         advanceToNextTrack(true);
       } else if (state === 'error') {
+        clearNativeStallTimer();
         const backups = fallbackUrlsRef.current;
         const bridge = getNativeBridge();
         const cur = currentTrackRef.current;
@@ -851,7 +888,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           fallbackIdxRef.current += 1;
           if (nextUrl) {
             setIsLoadingAudio(true);
-            showToast(`ExoPlayer retry #${fallbackIdxRef.current}`);
             bridge.playStream(
               nextUrl,
               cur.title,
@@ -863,7 +899,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             return;
           }
         }
-        showToast('ExoPlayer error -> YouTube fallback');
         if (cur) {
           void fallbackToYoutubeIframe(cur, ytFallbackVideoIdsRef.current[0]);
         } else {
@@ -957,9 +992,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, [
     advanceToNextTrack,
+    clearNativeStallTimer,
     fallbackToYoutubeIframe,
     haltAllOtherEnginesExcept,
-    showToast,
     startNativeTrack,
     startPlaybackImmediatelyOnTap,
   ]);
@@ -1271,8 +1306,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           resolved.playbackMode = 'audio';
           resolved.url = ytStreams[0];
           resolved.fallbackUrls = ytStreams.slice(1);
-        } else {
-          showToast(`No YT audio stream for ${currentTrack.title}`);
         }
       }
 
@@ -1350,11 +1383,15 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
+      // Direct URL first (device's own IP), then edge proxy as backup
       const primaryNativeUrl = toNativeStreamUrl(src);
-      const nativeFallbacks = (resolved.fallbackUrls || [])
-        .map((u) => upgradeToHttpsUrl(u, true))
-        .map((u) => (u ? toNativeStreamUrl(u) : ''))
-        .filter((u): u is string => Boolean(u) && u !== primaryNativeUrl);
+      const nativeFallbacks: string[] = [];
+      for (const u of resolved.fallbackUrls || []) {
+        const clean = upgradeToHttpsUrl(u, true);
+        if (clean && clean !== primaryNativeUrl && !nativeFallbacks.includes(clean)) {
+          nativeFallbacks.push(clean);
+        }
+      }
       const proxiedSrc =
         !currentTrack.isLocal && src.startsWith('http') ? wrapWithEdgeStreamProxy(src) : src;
       if (proxiedSrc !== primaryNativeUrl && !nativeFallbacks.includes(proxiedSrc)) {
@@ -1469,7 +1506,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         window.clearTimeout(skipTimer);
       }
     };
-  }, [currentTrack?.id, playNonce, haltAllOtherEnginesExcept, showToast, startNativeTrack]);
+  }, [currentTrack?.id, playNonce, haltAllOtherEnginesExcept, startNativeTrack]);
 
   useEffect(() => {
     const effectiveVol = isMuted ? 0 : Math.min(1, Math.max(0, volume));
@@ -1940,6 +1977,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const stopPlayback = useCallback(() => {
     userPausedRef.current = true;
     clearAudioStallTimer();
+    clearNativeStallTimer();
     const bridge = getNativeBridge();
     if (bridge) {
       try {
@@ -1972,7 +2010,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         navigator.mediaSession.metadata = null;
       } catch {}
     }
-  }, [clearAudioStallTimer]);
+  }, [clearAudioStallTimer, clearNativeStallTimer]);
 
   const setAudioQuality = useCallback(
     (quality: AudioQuality) => {
