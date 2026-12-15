@@ -71,9 +71,16 @@ declare global {
 }
 
 function getNativeBridge(): NativeAndroidMediaBridge | null {
-  if (typeof window !== 'undefined' && window.AndroidMediaBridge) {
-    return window.AndroidMediaBridge;
-  }
+  if (typeof window === 'undefined') return null;
+  if (window.AndroidMediaBridge) return window.AndroidMediaBridge;
+  try {
+    if (window.parent && (window.parent as Window).AndroidMediaBridge) {
+      return (window.parent as Window).AndroidMediaBridge!;
+    }
+    if (window.top && (window.top as Window).AndroidMediaBridge) {
+      return (window.top as Window).AndroidMediaBridge!;
+    }
+  } catch {}
   return null;
 }
 
@@ -308,16 +315,48 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, []);
 
-  const startWebAudioSynchronouslyOnTap = useCallback((track: Track) => {
-    if (getNativeBridge()) return;
-    const audio = audioRef.current;
-    if (!audio || track.isLocal) return;
-
+  const startPlaybackImmediatelyOnTap = useCallback((track: Track) => {
     const rawDirect =
       audioQualityRef.current === 'saver'
         ? track.audioUrlSaver || track.audioUrl || track.audioUrlHigh
         : track.audioUrlHigh || track.audioUrl || track.audioUrlSaver;
     const safeDirect = upgradeToHttpsUrl(rawDirect || '', true);
+
+    // 1. Android APK path: immediately pass direct URL + metadata to MediaPlaybackService on tap
+    const bridge = getNativeBridge();
+    if (bridge) {
+      if (safeDirect && safeDirect.startsWith('http') && !track.isLocal) {
+        syncStartedTrackIdRef.current = track.id;
+        activeEngineRef.current = 'native_android';
+        const rawFallbacks = (track.fallbackAudioUrls || [])
+          .map((u) => upgradeToHttpsUrl(u, true))
+          .filter((u): u is string => Boolean(u) && u !== safeDirect);
+        const proxiedDirect = wrapWithEdgeStreamProxy(safeDirect);
+        if (proxiedDirect !== safeDirect && !rawFallbacks.includes(proxiedDirect)) {
+          rawFallbacks.push(proxiedDirect);
+        }
+        fallbackUrlsRef.current = rawFallbacks;
+        fallbackIdxRef.current = 0;
+
+        try {
+          bridge.setVolume(isMutedRef.current ? 0 : volumeRef.current);
+          bridge.setPlaybackSpeed(playbackSpeedRef.current);
+          bridge.playStream(
+            safeDirect,
+            track.title,
+            track.artistText,
+            track.localizedSubtitle || track.album || 'SonicWave',
+            upgradeToHttpsUrl(track.image, true) || '',
+            track.duration || 0
+          );
+        } catch {}
+      }
+      return;
+    }
+
+    // 2. Web Browser path: start <audio> synchronously inside user tap gesture
+    const audio = audioRef.current;
+    if (!audio || track.isLocal) return;
     if (!safeDirect || !safeDirect.startsWith('http')) return;
 
     const proxiedPrimary = wrapWithEdgeStreamProxy(safeDirect);
@@ -682,7 +721,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const [nextPinned, ...restPinned] = pinned;
         if (cur) setPlayHistory((prev) => [...prev.slice(-49), cur]);
         setUserQueue(restPinned);
-        startWebAudioSynchronouslyOnTap(nextPinned);
+        startPlaybackImmediatelyOnTap(nextPinned);
         setCurrentTrack(nextPinned);
         setPlayNonce((n) => n + 1);
         return;
@@ -694,7 +733,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (cur) setPlayHistory((prev) => [...prev.slice(-49), cur]);
         setUpNext(restAuto);
         setUnshuffledUpNext((prev) => prev.filter((t) => t.id !== nextAuto.id));
-        startWebAudioSynchronouslyOnTap(nextAuto);
+        startPlaybackImmediatelyOnTap(nextAuto);
         setCurrentTrack(nextAuto);
         setPlayNonce((n) => n + 1);
         if (restAuto.length <= 2 && autoPlayRadioRef.current) {
@@ -708,7 +747,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const ordered = isShuffledRef.current ? fisherYatesShuffle(ctx) : ctx;
         const [first, ...rest] = ordered;
         if (cur) setPlayHistory((prev) => [...prev.slice(-49), cur]);
-        startWebAudioSynchronouslyOnTap(first);
+        startPlaybackImmediatelyOnTap(first);
         setCurrentTrack(first);
         setPlayNonce((n) => n + 1);
         setUpNext(rest);
@@ -723,7 +762,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       setIsPlaying(false);
     },
-    [populateRelatedQueueInBackground, showToast, startWebAudioSynchronouslyOnTap, triggerEndlessRadio]
+    [populateRelatedQueueInBackground, showToast, startPlaybackImmediatelyOnTap, triggerEndlessRadio]
   );
 
   // Native Android MediaPlaybackService event listeners (APK only)
@@ -825,6 +864,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             setUpNext((prev) => [cur, ...prev]);
             setUnshuffledUpNext((prev) => [cur, ...prev]);
           }
+          startPlaybackImmediatelyOnTap(prevTrack);
           setCurrentTrack(prevTrack);
           setPlayNonce((n) => n + 1);
         } else if (bridge && activeEngineRef.current === 'native_android') {
@@ -838,7 +878,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       delete window.__onNativeMediaState;
       delete window.__onNativeMediaAction;
     };
-  }, [advanceToNextTrack, fallbackToYoutubeIframe]);
+  }, [advanceToNextTrack, fallbackToYoutubeIframe, startPlaybackImmediatelyOnTap]);
 
   useEffect(() => {
     const audio = document.createElement('audio');
@@ -1104,9 +1144,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } catch {}
     }
 
-    if (alreadyStartedOnTap && audio) {
+    if (alreadyStartedOnTap) {
       recordRecentlyPlayed(currentTrack);
-      if (!currentTrack.isLocal) {
+      if (activeEngineRef.current === 'audio' && audio && !currentTrack.isLocal) {
         audioStallTimerRef.current = window.setTimeout(() => {
           if (
             !cancelled &&
@@ -1440,7 +1480,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       radioSeedIdRef.current = null;
       setOriginalContext(sourceList);
       (window as any).__psTrackDur = Number(track.duration || 0);
-      startWebAudioSynchronouslyOnTap(track);
+      startPlaybackImmediatelyOnTap(track);
       setCurrentTrack(track);
       setPlayNonce((n) => n + 1);
       setUnshuffledUpNext(afterTracks);
@@ -1450,7 +1490,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         void populateRelatedQueueInBackground(track);
       }
     },
-    [populateRelatedQueueInBackground, startWebAudioSynchronouslyOnTap]
+    [populateRelatedQueueInBackground, startPlaybackImmediatelyOnTap]
   );
 
   const playTrackList = useCallback(
@@ -1469,7 +1509,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setIsShuffled(true);
         const shuffled = fisherYatesShuffle(playable);
         const [first, ...rest] = shuffled;
-        startWebAudioSynchronouslyOnTap(first);
+        startPlaybackImmediatelyOnTap(first);
         setCurrentTrack(first);
         setPlayNonce((n) => n + 1);
         setUpNext(rest);
@@ -1478,14 +1518,14 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const safeIndex = Math.min(Math.max(startIndex, 0), playable.length - 1);
         const first = playable[safeIndex];
         const rest = playable.slice(safeIndex + 1);
-        startWebAudioSynchronouslyOnTap(first);
+        startPlaybackImmediatelyOnTap(first);
         setCurrentTrack(first);
         setPlayNonce((n) => n + 1);
         setUnshuffledUpNext(rest);
         setUpNext(isShuffledRef.current ? fisherYatesShuffle(rest) : rest);
       }
     },
-    [startWebAudioSynchronouslyOnTap]
+    [startPlaybackImmediatelyOnTap]
   );
 
   const togglePlayPause = useCallback(() => {
@@ -1561,7 +1601,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setUpNext((prev) => [cur, ...prev]);
         setUnshuffledUpNext((prev) => [cur, ...prev]);
       }
-      startWebAudioSynchronouslyOnTap(prevTrack);
+      startPlaybackImmediatelyOnTap(prevTrack);
       setCurrentTrack(prevTrack);
       setPlayNonce((n) => n + 1);
       return;
@@ -1575,7 +1615,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       audioRef.current.currentTime = 0;
     }
     setCurrentTime(0);
-  }, [startWebAudioSynchronouslyOnTap]);
+  }, [startPlaybackImmediatelyOnTap]);
 
   const seekTo = useCallback(
     (time: number) => {
@@ -1756,11 +1796,11 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setPlayHistory((prev) => [...prev.slice(-49), currentTrackRef.current!]);
       }
       setUserQueue(remainingPinned);
-      startWebAudioSynchronouslyOnTap(chosen);
+      startPlaybackImmediatelyOnTap(chosen);
       setCurrentTrack(chosen);
       setPlayNonce((n) => n + 1);
     },
-    [startWebAudioSynchronouslyOnTap]
+    [startPlaybackImmediatelyOnTap]
   );
 
   const jumpToUpNextIndex = useCallback(
@@ -1774,11 +1814,11 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       setUpNext(rest);
       setUnshuffledUpNext((prev) => prev.filter((t) => rest.some((r) => r.id === t.id)));
-      startWebAudioSynchronouslyOnTap(chosen);
+      startPlaybackImmediatelyOnTap(chosen);
       setCurrentTrack(chosen);
       setPlayNonce((n) => n + 1);
     },
-    [startWebAudioSynchronouslyOnTap]
+    [startPlaybackImmediatelyOnTap]
   );
 
   const setPlaybackSpeed = useCallback(
