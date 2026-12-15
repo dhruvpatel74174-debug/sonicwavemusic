@@ -12,12 +12,26 @@ const PIPED_INSTANCES = [
   'https://pipedapi.adminforge.de',
   'https://pipedapi.r4fo.com',
   'https://pipedapi.leptons.xyz',
+  'https://pipedapi.drgns.space',
 ];
 
 const INVIDIOUS_INSTANCES = [
   'https://inv.nadeko.net',
   'https://invidious.nerdvpn.de',
+  'https://iv.ggtyler.dev',
+  'https://invidious.privacyredirect.com',
 ];
+
+const NON_MUSIC_NOISE_RE =
+  /\b(official\s*trailer|teaser|trailer|reaction|review|explained|interview|behind\s*the\s*scenes|making\s*of|box\s*office|roast|podcast|gameplay|full\s*movie|scene\s*pack)\b/i;
+
+export interface EdgeSearchTrack {
+  videoId: string;
+  title: string;
+  artist: string;
+  duration: number;
+  image: string;
+}
 
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
   const controller = new AbortController();
@@ -29,35 +43,177 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: numbe
   }
 }
 
-async function searchYouTubeVideoIdServerSide(query: string): Promise<string | null> {
+function parseDurationTextToSec(text: string): number {
+  const parts = text
+    .trim()
+    .split(':')
+    .map((p) => Number.parseInt(p, 10))
+    .filter((n) => Number.isFinite(n));
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return 0;
+}
+
+function extractBalancedJson(source: string, marker: string): any | null {
+  const idx = source.indexOf(marker);
+  if (idx === -1) return null;
+  const start = source.indexOf('{', idx + marker.length);
+  if (start === -1) return null;
+
+  let depth = 0;
+  let inStr = false;
+  let escape = false;
+  for (let i = start; i < source.length; i++) {
+    const ch = source[i];
+    if (inStr) {
+      if (escape) {
+        escape = false;
+      } else if (ch === '\\') {
+        escape = true;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+    } else if (ch === '{') {
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth === 0) {
+        try {
+          return JSON.parse(source.slice(start, i + 1));
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+async function searchMusicTracksServerSide(rawQuery: string, limit = 12): Promise<EdgeSearchTrack[]> {
+  const cleanQ = rawQuery.trim();
+  if (!cleanQ) return [];
+  const hasMusicHint = /\b(song|audio|music|bgm|theme|ost|phonk|remix|lofi|slowed|reverb|instrumental)\b/i.test(
+    cleanQ
+  );
+  const searchQuery = hasMusicHint ? cleanQ : `${cleanQ} official audio song`;
+
   try {
     const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(
-      `${query} official audio`
+      searchQuery
     )}&sp=EgIQAQ%253D%253D`;
     const res = await fetchWithTimeout(
       searchUrl,
       {
         headers: {
           'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
           'Accept-Language': 'en-US,en;q=0.9',
         },
       },
+      5500
+    );
+    if (!res.ok) return [];
+    const html = await res.text();
+    const initialData = extractBalancedJson(html, 'var ytInitialData =');
+    const results: EdgeSearchTrack[] = [];
+    const seen = new Set<string>();
+
+    const sections =
+      initialData?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer
+        ?.contents || [];
+
+    for (const sec of sections) {
+      const items = sec?.itemSectionRenderer?.contents || [];
+      for (const item of items) {
+        const vr = item?.videoRenderer;
+        if (!vr || !vr.videoId || seen.has(vr.videoId)) continue;
+        const title =
+          vr?.title?.runs?.map((r: any) => r.text).join('') ||
+          vr?.title?.simpleText ||
+          '';
+        if (!title || NON_MUSIC_NOISE_RE.test(title)) continue;
+
+        const durationText = vr?.lengthText?.simpleText || '';
+        const durationSec = parseDurationTextToSec(durationText);
+        // Filter out <25s shorts/clips and >15m full movies/podcasts
+        if (durationSec > 0 && (durationSec < 25 || durationSec > 900)) continue;
+
+        const artistRaw =
+          vr?.ownerText?.runs?.[0]?.text ||
+          vr?.longBylineText?.runs?.[0]?.text ||
+          'YouTube Music';
+        const artist = artistRaw.replace(/\s*-\s*Topic$/i, '').trim();
+
+        seen.add(vr.videoId);
+        results.push({
+          videoId: vr.videoId,
+          title: title.trim(),
+          artist,
+          duration: durationSec || 210,
+          image: `https://i.ytimg.com/vi/${vr.videoId}/hqdefault.jpg`,
+        });
+
+        if (results.length >= limit) return results;
+      }
+    }
+
+    if (results.length === 0) {
+      const match = html.match(/"videoId":"([a-zA-Z0-9_-]{11})"/);
+      if (match) {
+        results.push({
+          videoId: match[1],
+          title: cleanQ,
+          artist: 'Music Stream',
+          duration: 210,
+          image: `https://i.ytimg.com/vi/${match[1]}/hqdefault.jpg`,
+        });
+      }
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+async function resolveFromCobalt(videoId: string): Promise<string[]> {
+  try {
+    const res = await fetchWithTimeout(
+      'https://api.cobalt.tools/',
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          url: `https://www.youtube.com/watch?v=${videoId}`,
+          downloadMode: 'audio',
+          audioFormat: 'mp3',
+          audioBitrate: '256',
+        }),
+      },
       4500
     );
-    if (!res.ok) return null;
-    const html = await res.text();
-    const match = html.match(/"videoId":"([a-zA-Z0-9_-]{11})"/);
-    return match ? match[1] : null;
+    if (!res.ok) return [];
+    const data: any = await res.json();
+    if (typeof data?.url === 'string' && data.url.startsWith('https://')) {
+      return [data.url];
+    }
+    return [];
   } catch {
-    return null;
+    return [];
   }
 }
 
 async function resolveAudioFromMirrors(videoId: string): Promise<string[]> {
   const tasks = [
+    resolveFromCobalt(videoId),
     ...PIPED_INSTANCES.map(async (base): Promise<string[]> => {
-      const res = await fetchWithTimeout(`${base}/streams/${videoId}`, {}, 3500);
+      const res = await fetchWithTimeout(`${base}/streams/${videoId}`, {}, 3800);
       if (!res.ok) throw new Error('piped error');
       const data: any = await res.json();
       const streams = Array.isArray(data?.audioStreams) ? data.audioStreams : [];
@@ -70,7 +226,7 @@ async function resolveAudioFromMirrors(videoId: string): Promise<string[]> {
       return urls;
     }),
     ...INVIDIOUS_INSTANCES.map(async (base): Promise<string[]> => {
-      const res = await fetchWithTimeout(`${base}/api/v1/videos/${videoId}`, {}, 3500);
+      const res = await fetchWithTimeout(`${base}/api/v1/videos/${videoId}`, {}, 3800);
       if (!res.ok) throw new Error('inv error');
       const data: any = await res.json();
       const formats = Array.isArray(data?.adaptiveFormats) ? data.adaptiveFormats : [];
@@ -110,10 +266,11 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
   const url = new URL(request.url);
   const proxyTarget = url.searchParams.get('proxy');
+  const searchParam = url.searchParams.get('search');
   const videoIdParam = url.searchParams.get('v');
   const queryParam = url.searchParams.get('q');
 
-  // 1. Proxy mode for direct audio streams (with JioSaavn Referer & Range support for Chrome/iOS Safari)
+  // 1. Proxy mode for direct audio streams
   if (proxyTarget) {
     try {
       const parsedTarget = new URL(proxyTarget);
@@ -161,12 +318,26 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     }
   }
 
-  // 2. Resolve by videoId or search query
+  // 2. Multi-track Music/BGM/Phonk search mode (filters out trailers/reactions)
+  if (searchParam && searchParam.trim().length > 1) {
+    const tracks = await searchMusicTracksServerSide(searchParam.trim(), 12);
+    return new Response(JSON.stringify({ tracks }), {
+      status: 200,
+      headers: {
+        ...CORS_HEADERS,
+        'Content-Type': 'application/json',
+        'Cache-Control': 'public, max-age=600',
+      },
+    });
+  }
+
+  // 3. Resolve playable direct audio stream URLs by videoId or query
   let resolvedVideoId =
     videoIdParam && /^[a-zA-Z0-9_-]{11}$/.test(videoIdParam) ? videoIdParam : null;
 
   if (!resolvedVideoId && queryParam && queryParam.trim().length > 1) {
-    resolvedVideoId = await searchYouTubeVideoIdServerSide(queryParam.trim());
+    const hits = await searchMusicTracksServerSide(queryParam.trim(), 1);
+    resolvedVideoId = hits[0]?.videoId || null;
   }
 
   if (!resolvedVideoId) {
