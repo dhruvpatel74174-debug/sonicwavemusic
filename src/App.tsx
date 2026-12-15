@@ -103,6 +103,21 @@ const SonicWaveShell: React.FC = () => {
   }, [guest?.guestId]);
 
   const canGoBack = navState.index > 0;
+  const canGoForward = navState.index < navState.stack.length - 1;
+
+  const goBack = useCallback(() => {
+    setNavState((prev) => ({
+      ...prev,
+      index: prev.index > 0 ? prev.index - 1 : 0,
+    }));
+  }, []);
+
+  const goForward = useCallback(() => {
+    setNavState((prev) => ({
+      ...prev,
+      index: prev.index < prev.stack.length - 1 ? prev.index + 1 : prev.index,
+    }));
+  }, []);
 
   useEffect(() => {
     if (
@@ -128,45 +143,65 @@ const SonicWaveShell: React.FC = () => {
     navState.index,
   ]);
 
-  useEffect(() => {
-    function handlePopState() {
-      if (isQueueDrawerOpen) return setIsQueueDrawerOpen(false);
-      if (isEqualizerOpen) return setIsEqualizerOpen(false);
-      if (createModalOpen) return setCreateModalOpen(false);
-      if (addToPlaylistTrack) return setAddToPlaylistTrack(null);
-      if (securityModalOpen) return setSecurityModalOpen(false);
-      if (isNowPlayingOpen) return setIsNowPlayingOpen(false);
-      setNavState((p) => (p.index > 0 ? { stack: p.stack, index: p.index - 1 } : p));
+  // Unified Back Handler for both browser popstate & Android hardware/gesture Back button
+  const handleStepBack = useCallback((): boolean => {
+    if (isQueueDrawerOpen) {
+      setIsQueueDrawerOpen(false);
+      return true;
     }
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    if (isEqualizerOpen) {
+      setIsEqualizerOpen(false);
+      return true;
+    }
+    if (createModalOpen) {
+      setCreateModalOpen(false);
+      return true;
+    }
+    if (addToPlaylistTrack) {
+      setAddToPlaylistTrack(null);
+      return true;
+    }
+    if (securityModalOpen) {
+      setSecurityModalOpen(false);
+      return true;
+    }
+    if (isNowPlayingOpen) {
+      setIsNowPlayingOpen(false);
+      return true;
+    }
+    if (navState.index > 0) {
+      setNavState((p) => (p.index > 0 ? { stack: p.stack, index: p.index - 1 } : p));
+      return true;
+    }
+    if (currentView.type !== 'home') {
+      setNavState({ stack: [{ type: 'home' }], index: 0 });
+      return true;
+    }
+    return false;
   }, [
     isQueueDrawerOpen,
-    isNowPlayingOpen,
     isEqualizerOpen,
     createModalOpen,
     addToPlaylistTrack,
     securityModalOpen,
+    isNowPlayingOpen,
+    navState.index,
+    currentView.type,
     setIsQueueDrawerOpen,
     setIsEqualizerOpen,
     setIsNowPlayingOpen,
   ]);
 
-  const canGoForward = navState.index < navState.stack.length - 1;
-
-  const goBack = useCallback(() => {
-    setNavState((prev) => ({
-      ...prev,
-      index: prev.index > 0 ? prev.index - 1 : 0,
-    }));
-  }, []);
-
-  const goForward = useCallback(() => {
-    setNavState((prev) => ({
-      ...prev,
-      index: prev.index < prev.stack.length - 1 ? prev.index + 1 : prev.index,
-    }));
-  }, []);
+  useEffect(() => {
+    window.__handleAndroidBackButton = handleStepBack;
+    const onPopState = () => {
+      handleStepBack();
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, [handleStepBack]);
 
   const handleSelectArtist = useCallback(
     (artist: ArtistRef) => {
@@ -271,7 +306,6 @@ const SonicWaveShell: React.FC = () => {
           />
 
           <main>
-            {/* Keep HomeView mounted so returning from Search/Artist is 0ms instant like an offline app */}
             <div style={{ display: currentView.type === 'home' ? 'block' : 'none' }}>
               <HomeView
                 onSelectArtist={handleSelectArtist}
@@ -283,7 +317,6 @@ const SonicWaveShell: React.FC = () => {
               />
             </div>
 
-            {/* Keep SearchView mounted after first visit so typing & switching tabs has zero lag */}
             {(hasVisitedSearch || currentView.type === 'search') && (
               <div style={{ display: currentView.type === 'search' ? 'block' : 'none' }}>
                 <SearchView
