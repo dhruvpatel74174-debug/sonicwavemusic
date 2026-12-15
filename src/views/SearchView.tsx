@@ -316,7 +316,6 @@ export const SearchView: React.FC<SearchViewProps> = ({
       return;
     }
     if (item.type === 'song' && item.track) {
-      onQueryChange(item.queryText);
       const list = songs.length > 0 ? songs : [item.track];
       playTrack(item.track, list);
       return;
@@ -378,7 +377,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                 setMobileDropdownOpen(false);
               }
             }}
-            placeholder="Search songs, movies, artists..."
+            placeholder="Search songs, BGM, phonks, artists..."
             className="w-full pl-11 pr-10 py-3 rounded-full bg-[#242424] text-sm text-white placeholder-[#B3B3B3] border border-transparent focus:border-white/25 focus:outline-none"
           />
           {query && (
