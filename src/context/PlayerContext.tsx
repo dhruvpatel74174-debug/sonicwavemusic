@@ -104,7 +104,6 @@ function wrapWithEdgeStreamProxy(rawUrl: string): string {
   return `${origin}/api/stream?proxy=${encodeURIComponent(rawUrl)}`;
 }
 
-// Pass direct stream URL first so Android ExoPlayer uses the phone's own IP (avoids Cloudflare 403)
 function toNativeStreamUrl(rawUrl: string): string {
   return rawUrl || '';
 }
@@ -293,7 +292,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
     toastTimerRef.current = window.setTimeout(() => {
       setToastMessage(null);
-    }, 2600);
+    }, 3200);
   }, []);
 
   const currentTrackRef = useRef(currentTrack);
@@ -365,7 +364,15 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       fallbackUrlsRef.current = backups;
       fallbackIdxRef.current = 0;
 
-      // If ExoPlayer stalls buffering for >5.5s, try next backup URL automatically
+      const host = (() => {
+        try {
+          return new URL(primaryUrl).hostname;
+        } catch {
+          return 'stream';
+        }
+      })();
+      showToast(`ExoPlayer -> ${host}`);
+
       nativeStallTimerRef.current = window.setTimeout(() => {
         if (
           activeEngineRef.current === 'native_android' &&
@@ -405,7 +412,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         );
       } catch {}
     },
-    [clearNativeStallTimer, haltAllOtherEnginesExcept]
+    [clearNativeStallTimer, haltAllOtherEnginesExcept, showToast]
   );
 
   const startPlaybackImmediatelyOnTap = useCallback(
@@ -888,6 +895,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           fallbackIdxRef.current += 1;
           if (nextUrl) {
             setIsLoadingAudio(true);
+            showToast(`ExoPlayer retry #${fallbackIdxRef.current}`);
             bridge.playStream(
               nextUrl,
               cur.title,
@@ -899,6 +907,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             return;
           }
         }
+        showToast('ExoPlayer failed -> YT Iframe');
         if (cur) {
           void fallbackToYoutubeIframe(cur, ytFallbackVideoIdsRef.current[0]);
         } else {
@@ -995,6 +1004,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     clearNativeStallTimer,
     fallbackToYoutubeIframe,
     haltAllOtherEnginesExcept,
+    showToast,
     startNativeTrack,
     startPlaybackImmediatelyOnTap,
   ]);
@@ -1306,6 +1316,8 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           resolved.playbackMode = 'audio';
           resolved.url = ytStreams[0];
           resolved.fallbackUrls = ytStreams.slice(1);
+        } else {
+          showToast(`No stream URL for ${currentTrack.title}`);
         }
       }
 
@@ -1383,7 +1395,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
-      // Direct URL first (device's own IP), then edge proxy as backup
       const primaryNativeUrl = toNativeStreamUrl(src);
       const nativeFallbacks: string[] = [];
       for (const u of resolved.fallbackUrls || []) {
@@ -1506,7 +1517,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         window.clearTimeout(skipTimer);
       }
     };
-  }, [currentTrack?.id, playNonce, haltAllOtherEnginesExcept, startNativeTrack]);
+  }, [currentTrack?.id, playNonce, haltAllOtherEnginesExcept, showToast, startNativeTrack]);
 
   useEffect(() => {
     const effectiveVol = isMuted ? 0 : Math.min(1, Math.max(0, volume));
