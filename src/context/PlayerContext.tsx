@@ -308,7 +308,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, []);
 
-  // Start <audio> synchronously inside the user's tap event on Web Browsers so mobile Chrome & iOS Safari never block/mute audio
+  // Only start <audio> synchronously in Web Browsers; NEVER call bridge.stop() on APK (which destroys MediaPlaybackService)
   const startWebAudioSynchronouslyOnTap = useCallback((track: Track) => {
     if (getNativeBridge()) return;
     const audio = audioRef.current;
@@ -429,12 +429,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (audio) {
         audio.pause();
         audio.removeAttribute('src');
-      }
-      const bridge = getNativeBridge();
-      if (bridge) {
-        try {
-          bridge.stop();
-        } catch {}
       }
       activeEngineRef.current = 'youtube_iframe';
       setIsLoadingAudio(true);
@@ -1150,12 +1144,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         resolved.playbackMode === 'youtube_iframe' || (!resolved.url && Boolean(resolved.youtubeVideoId));
 
       if (useYoutubeIframe && resolved.youtubeVideoId) {
-        const bridge = getNativeBridge();
-        if (bridge) {
-          try {
-            bridge.stop();
-          } catch {}
-        }
         activeEngineRef.current = 'youtube_iframe';
         fallbackUrlsRef.current = [];
         fallbackIdxRef.current = 0;
@@ -1246,7 +1234,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setCurrentTrack((prev) => (prev && prev.id === hydratedTrack.id ? hydratedTrack : prev));
       }
 
-      // === NATIVE ANDROID APK ENGINE (100% UNTOUCHED) ===
+      // === NATIVE ANDROID APK ENGINE (Direct playStream without stop() so MediaPlaybackService stays alive in background) ===
       const nativeBridge = getNativeBridge();
       if (nativeBridge && src.startsWith('http')) {
         activeEngineRef.current = 'native_android';
