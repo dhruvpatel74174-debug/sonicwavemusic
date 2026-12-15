@@ -391,7 +391,6 @@ export async function searchYouTubeMusic(query: string): Promise<Track[]> {
   const cleaned = query.trim();
   if (!cleaned) return [];
 
-  // 1. Primary: Cloudflare Edge Music/BGM/Phonk Search (filters out trailers, teasers, reactions)
   try {
     const edgeData = await fetchJsonWithTimeout(
       `${getEdgeApiBase()}/api/stream?search=${encodeURIComponent(cleaned)}`,
@@ -426,7 +425,6 @@ export async function searchYouTubeMusic(query: string): Promise<Track[]> {
     }
   } catch {}
 
-  // 2. Fallback: Piped & Invidious mirrors
   const hasMusicHint = /\b(song|audio|music|bgm|theme|ost|phonk|remix|lofi|instrumental)\b/i.test(
     cleaned
   );
@@ -1004,7 +1002,7 @@ export async function resolvePlayableStream(
       : '';
   const fullQuery = `${searchTitle} ${artistName}`.trim();
 
-  // Try matching official 320kbps JioSaavn stream first so background & lock screen play natively
+  // 1. Client-side JioSaavn search
   for (const q of [fullQuery, searchTitle]) {
     if (!q) continue;
     try {
@@ -1054,6 +1052,40 @@ export async function resolvePlayableStream(
     } catch {}
   }
 
+  // 2. Server-side Edge JioSaavn fallback (bypasses mobile carrier / CORS blocks)
+  if (fullQuery) {
+    try {
+      const edgeSaavn = await fetchJsonWithTimeout(
+        `${getEdgeApiBase()}/api/stream?saavn=${encodeURIComponent(fullQuery)}`,
+        4500,
+        true
+      );
+      const edgeUrls: string[] = Array.isArray(edgeSaavn?.urls)
+        ? edgeSaavn.urls.filter((u: unknown): u is string => typeof u === 'string' && u.startsWith('http'))
+        : [];
+      if (edgeUrls.length > 0) {
+        resolvedAudioCache.set(track.id, {
+          playbackMode: 'audio',
+          audioUrlHigh: edgeUrls[0],
+          audioUrlSaver: edgeUrls[1] || edgeUrls[0],
+          fallbackUrls: edgeUrls.slice(1),
+          youtubeVideoId: track.videoId,
+          qualityLabel: '320kbps',
+        });
+        return {
+          playbackMode: 'audio',
+          url: edgeUrls[0],
+          fallbackUrls: edgeUrls.slice(1),
+          youtubeVideoId: track.videoId,
+          qualityLabel: '320kbps',
+          audioUrlHigh: edgeUrls[0],
+          audioUrlSaver: edgeUrls[1] || edgeUrls[0],
+        };
+      }
+    } catch {}
+  }
+
+  // 3. YouTube / BGM / Phonk stream resolution
   let primaryVideoId =
     track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId) ? track.videoId : undefined;
   let fallbackVids: string[] = [];
