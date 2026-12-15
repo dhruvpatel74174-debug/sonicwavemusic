@@ -15,6 +15,7 @@ interface YTPlayerInstance {
   setVolume: (volume: number) => void;
   mute: () => void;
   unMute: () => void;
+  isMuted?: () => boolean;
   setPlaybackRate: (rate: number) => void;
   getCurrentTime: () => number;
   getDuration: () => number;
@@ -112,12 +113,13 @@ function ensureHiddenMountElement(): HTMLElement {
     host = document.createElement('div');
     host.id = CONTAINER_ID;
     host.setAttribute('aria-hidden', 'true');
+    // Keep 1x1px inside viewport so mobile Chrome/Safari never throttles or auto-mutes offscreen iframe
     host.style.position = 'fixed';
-    host.style.left = '-9999px';
-    host.style.bottom = '0px';
-    host.style.width = '200px';
-    host.style.height = '200px';
-    host.style.opacity = '0.001';
+    host.style.left = '0px';
+    host.style.top = '0px';
+    host.style.width = '1px';
+    host.style.height = '1px';
+    host.style.opacity = '0.01';
     host.style.pointerEvents = 'none';
     host.style.overflow = 'hidden';
     host.style.zIndex = '-1';
@@ -159,6 +161,17 @@ class YouTubeIframeController {
     void this.ensurePlayer().catch(() => {});
   }
 
+  private enforceAudioOutput(target: YTPlayerInstance): void {
+    try {
+      if (this.desiredMuted) {
+        target.mute();
+      } else {
+        target.unMute();
+        target.setVolume(Math.max(10, this.desiredVolume));
+      }
+    } catch {}
+  }
+
   private mapState(state: number): YtPlayerStatus {
     switch (state) {
       case 0:
@@ -181,6 +194,10 @@ class YouTubeIframeController {
     this.syncTimer = window.setInterval(() => {
       if (!this.active || !this.player || !this.callbacks) return;
       try {
+        if (!this.desiredMuted && this.player.isMuted?.()) {
+          this.player.unMute();
+          this.player.setVolume(Math.max(10, this.desiredVolume));
+        }
         const currentTime = Number(this.player.getCurrentTime?.() || 0);
         const duration = Number(this.player.getDuration?.() || 0);
         if (Number.isFinite(currentTime) && Number.isFinite(duration)) {
@@ -232,19 +249,15 @@ class YouTubeIframeController {
         }
 
         const instance = new YT.Player(mountEl, {
-          height: 200,
-          width: 200,
-          host: 'https://www.youtube-nocookie.com',
+          height: 1,
+          width: 1,
+          host: 'https://www.youtube.com',
           playerVars,
           events: {
             onReady: (ev) => {
               window.clearTimeout(timeout);
               this.player = ev.target;
-              try {
-                ev.target.setVolume(this.desiredVolume);
-                if (this.desiredMuted) ev.target.mute();
-                else ev.target.unMute();
-              } catch {}
+              this.enforceAudioOutput(ev.target);
               resolve(ev.target);
             },
             onStateChange: (ev) => {
@@ -252,7 +265,6 @@ class YouTubeIframeController {
               const status = this.mapState(ev.data);
               this.currentStatus = status;
 
-              // Auto-resume if mobile browser/WebView paused iframe when screen locked
               if (
                 status === 'paused' &&
                 !this.userPaused &&
@@ -262,6 +274,7 @@ class YouTubeIframeController {
                 window.setTimeout(() => {
                   if (this.active && !this.userPaused) {
                     try {
+                      this.enforceAudioOutput(ev.target);
                       ev.target.playVideo();
                     } catch {}
                   }
@@ -270,6 +283,7 @@ class YouTubeIframeController {
               }
 
               if (status === 'playing') {
+                this.enforceAudioOutput(ev.target);
                 this.startSyncTicker();
                 try {
                   ev.target.setPlaybackRate(this.desiredRate);
@@ -320,23 +334,19 @@ class YouTubeIframeController {
     if (!this.active) return;
 
     try {
-      player.setVolume(this.desiredVolume);
-      if (this.desiredMuted) player.mute();
-      else player.unMute();
+      this.enforceAudioOutput(player);
       player.loadVideoById({ videoId, startSeconds: 0 });
       player.setPlaybackRate(this.desiredRate);
       player.playVideo();
 
       window.setTimeout(() => {
-        if (
-          this.active &&
-          !this.userPaused &&
-          this.player &&
-          this.player.getPlayerState?.() !== 1
-        ) {
-          try {
-            this.player.playVideo();
-          } catch {}
+        if (this.active && !this.userPaused && this.player) {
+          this.enforceAudioOutput(this.player);
+          if (this.player.getPlayerState?.() !== 1) {
+            try {
+              this.player.playVideo();
+            } catch {}
+          }
         }
       }, 650);
       this.startSyncTicker();
@@ -350,6 +360,7 @@ class YouTubeIframeController {
     (window as any).__psUserPaused = false;
     if (!this.active || !this.player) return;
     try {
+      this.enforceAudioOutput(this.player);
       this.player.playVideo();
       this.startSyncTicker();
     } catch {}
@@ -388,11 +399,7 @@ class YouTubeIframeController {
     this.desiredVolume = Math.round(Math.min(1, Math.max(0, vol01)) * 100);
     this.desiredMuted = muted;
     if (!this.player) return;
-    try {
-      this.player.setVolume(this.desiredVolume);
-      if (muted) this.player.mute();
-      else this.player.unMute();
-    } catch {}
+    this.enforceAudioOutput(this.player);
   }
 
   public setPlaybackRate(rate: number): void {
@@ -426,6 +433,7 @@ class YouTubeIframeController {
   public ensurePlayingIfActive(): void {
     if (!this.active || this.userPaused || !this.player) return;
     try {
+      this.enforceAudioOutput(this.player);
       const state = this.player.getPlayerState?.();
       if (state === 2 || state === 5 || state === -1) {
         this.player.playVideo();
@@ -437,7 +445,6 @@ class YouTubeIframeController {
 export const youtubeIframeController = new YouTubeIframeController();
 
 if (typeof window !== 'undefined') {
-  // Pre-warm YouTube IFrame API immediately so first song plays without cold-start delay
   window.setTimeout(() => youtubeIframeController.warmUp(), 300);
 
   if (!(window as any).__psBgResume) {
