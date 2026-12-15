@@ -990,7 +990,6 @@ export async function resolvePlayableStream(
       : '';
   const fullQuery = `${searchTitle} ${artistName}`.trim();
 
-  // 1. Search JioSaavn with full query first, then title-only query (relaxed matching so regional/devotional/new tracks always resolve)
   for (const q of [fullQuery, searchTitle]) {
     if (!q) continue;
     try {
@@ -1035,7 +1034,6 @@ export async function resolvePlayableStream(
     } catch {}
   }
 
-  // 2. Try YouTube stream / IFrame fallback
   let primaryVideoId =
     track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId) ? track.videoId : undefined;
   let fallbackVids: string[] = [];
@@ -1081,7 +1079,6 @@ export async function resolvePlayableStream(
     };
   }
 
-  // 3. Last-resort direct stream fallback if available
   const fallbackPreview = upgradeToHttpsUrl(track.previewUrl || '', true);
   if (fallbackPreview) {
     return {
@@ -3119,6 +3116,7 @@ export async function fetchRelatedTracks(
   seen.add(seedTrack.id);
 
   const pushUnique = (track: Track) => {
+    if (!track || !isTrackPlayable(track)) return;
     const key = getTrackDedupeKey(track);
     if (seen.has(track.id) || (key !== '::' && seenKeys.has(key))) return;
     if (DERIVATIVE_KEYWORDS.some((kw) => track.title.toLowerCase().includes(kw))) return;
@@ -3142,7 +3140,7 @@ export async function fetchRelatedTracks(
 
       const similar = json?.data?.similarArtists?.[0];
       if (similar?.name) {
-        const simSongs = await searchSongs(decodeHtml(similar.name), 12, 0, true).catch(() => []);
+        const simSongs = await searchJioSaavnSongs(decodeHtml(similar.name), 14, 1, false);
         for (const track of simSongs) {
           pushUnique(track);
           if (collected.length >= limit) break;
@@ -3152,21 +3150,29 @@ export async function fetchRelatedTracks(
   }
 
   if (collected.length < limit) {
-    const query =
+    const cleanArtist =
       primaryArtist &&
       primaryArtist !== 'Local Upload' &&
       primaryArtist !== 'Unknown Artist' &&
       primaryArtist !== 'YouTube Music'
-        ? `${primaryArtist} ${language} top songs`.trim()
-        : `${seedTrack.title} ${language} radio`.trim();
+        ? primaryArtist
+        : '';
+    const queries = [
+      cleanArtist ? `${cleanArtist} ${language}`.trim() : '',
+      `${cleanOfficialTitle(seedTrack.title)} ${language}`.trim(),
+      language ? `top ${language} songs 2026` : 'trending hindi punjabi top songs 2026',
+    ].filter(Boolean);
 
-    try {
-      const searched = await searchSongs(query, 24, 0, true);
-      for (const track of searched) {
-        pushUnique(track);
-        if (collected.length >= limit) break;
-      }
-    } catch {}
+    for (const q of queries) {
+      if (collected.length >= limit) break;
+      try {
+        const searched = await searchJioSaavnSongs(q, 20, 1, false);
+        for (const track of searched) {
+          pushUnique(track);
+          if (collected.length >= limit) break;
+        }
+      } catch {}
+    }
   }
 
   return collected.slice(0, limit);
