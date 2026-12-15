@@ -190,6 +190,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const prefetchAudioRef = useRef<HTMLAudioElement | null>(null);
   const prefetchedTrackIdRef = useRef<string | null>(null);
+  const syncStartedTrackIdRef = useRef<string | null>(null);
   const audioStallTimerRef = useRef<number | null>(null);
   const fallbackUrlsRef = useRef<string[]>([]);
   const fallbackIdxRef = useRef<number>(0);
@@ -305,6 +306,44 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       window.clearTimeout(audioStallTimerRef.current);
       audioStallTimerRef.current = null;
     }
+  }, []);
+
+  // Start <audio> synchronously inside the user's tap event on Web Browsers so mobile Chrome & iOS Safari never block/mute audio
+  const startWebAudioSynchronouslyOnTap = useCallback((track: Track) => {
+    if (getNativeBridge()) return;
+    const audio = audioRef.current;
+    if (!audio || track.isLocal) return;
+
+    const rawDirect =
+      audioQualityRef.current === 'saver'
+        ? track.audioUrlSaver || track.audioUrl || track.audioUrlHigh
+        : track.audioUrlHigh || track.audioUrl || track.audioUrlSaver;
+    const safeDirect = upgradeToHttpsUrl(rawDirect || '', true);
+    if (!safeDirect || !safeDirect.startsWith('https://')) return;
+
+    const proxiedPrimary = wrapWithEdgeStreamProxy(safeDirect);
+    const rawFallbacks = (track.fallbackAudioUrls || [])
+      .map((u) => upgradeToHttpsUrl(u, true))
+      .filter((u): u is string => Boolean(u));
+    const queue = [
+      proxiedPrimary,
+      safeDirect,
+      ...rawFallbacks.map(wrapWithEdgeStreamProxy),
+      ...rawFallbacks,
+    ].filter((u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx);
+
+    syncStartedTrackIdRef.current = track.id;
+    activeEngineRef.current = 'audio';
+    fallbackUrlsRef.current = queue.slice(1);
+    fallbackIdxRef.current = 0;
+
+    youtubeIframeController.stop();
+    backgroundAudioKeepAlive.stop();
+    audio.volume = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
+    audio.src = queue[0];
+    audio.playbackRate = playbackSpeedRef.current;
+    audio.load();
+    void audio.play().catch(() => {});
   }, []);
 
   const syncMediaSessionPosition = useCallback(
@@ -650,6 +689,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const [nextPinned, ...restPinned] = pinned;
         if (cur) setPlayHistory((prev) => [...prev.slice(-49), cur]);
         setUserQueue(restPinned);
+        startWebAudioSynchronouslyOnTap(nextPinned);
         setCurrentTrack(nextPinned);
         setPlayNonce((n) => n + 1);
         return;
@@ -661,6 +701,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (cur) setPlayHistory((prev) => [...prev.slice(-49), cur]);
         setUpNext(restAuto);
         setUnshuffledUpNext((prev) => prev.filter((t) => t.id !== nextAuto.id));
+        startWebAudioSynchronouslyOnTap(nextAuto);
         setCurrentTrack(nextAuto);
         setPlayNonce((n) => n + 1);
         if (restAuto.length <= 2 && autoPlayRadioRef.current) {
@@ -674,6 +715,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const ordered = isShuffledRef.current ? fisherYatesShuffle(ctx) : ctx;
         const [first, ...rest] = ordered;
         if (cur) setPlayHistory((prev) => [...prev.slice(-49), cur]);
+        startWebAudioSynchronouslyOnTap(first);
         setCurrentTrack(first);
         setPlayNonce((n) => n + 1);
         setUpNext(rest);
@@ -688,7 +730,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       setIsPlaying(false);
     },
-    [populateRelatedQueueInBackground, showToast, triggerEndlessRadio]
+    [populateRelatedQueueInBackground, showToast, startWebAudioSynchronouslyOnTap, triggerEndlessRadio]
   );
 
   // Native Android MediaPlaybackService event listeners (APK only)
@@ -850,6 +892,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       userPausedRef.current = false;
       clearAudioStallTimer();
       consecutiveSkipCountRef.current = 0;
+      audio.muted = isMutedRef.current;
       audio.volume = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
       setIsPlaying(true);
       setIsLoadingAudio(false);
@@ -866,6 +909,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     };
     const handleSeeked = () => {
+      audio.muted = isMutedRef.current;
       audio.volume = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
     };
     const handlePause = () => {
@@ -1036,16 +1080,21 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     let cancelled = false;
     let skipTimer: number | null = null;
+    const alreadyStartedOnTap = syncStartedTrackIdRef.current === currentTrack.id;
+    syncStartedTrackIdRef.current = null;
+
     userPausedRef.current = false;
     clearAudioStallTimer();
-    setIsLoadingAudio(true);
+    setIsLoadingAudio(!alreadyStartedOnTap || audio.paused);
     setAudioError(null);
     currentTimeRef.current = 0;
     durationRef.current = currentTrack.duration || 0;
     setCurrentTime(0);
     setDuration(currentTrack.duration || 0);
 
-    audio.pause();
+    if (!alreadyStartedOnTap) {
+      audio.pause();
+    }
     youtubeIframeController.stop();
     backgroundAudioKeepAlive.stop();
 
@@ -1060,6 +1109,37 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         navigator.mediaSession.playbackState = 'playing';
         syncMediaSessionPosition(0, currentTrack.duration || 0, true);
       } catch {}
+    }
+
+    if (alreadyStartedOnTap) {
+      recordRecentlyPlayed(currentTrack);
+      if (!currentTrack.isLocal) {
+        audioStallTimerRef.current = window.setTimeout(() => {
+          if (
+            !cancelled &&
+            activeEngineRef.current === 'audio' &&
+            (audio.currentTime || 0) < 0.2
+          ) {
+            const backups = fallbackUrlsRef.current;
+            if (fallbackIdxRef.current < backups.length) {
+              const nextUrl = backups[fallbackIdxRef.current];
+              fallbackIdxRef.current += 1;
+              if (nextUrl && nextUrl !== audio.src) {
+                audio.src = nextUrl;
+                audio.playbackRate = playbackSpeedRef.current;
+                audio.load();
+                void audio.play().catch(() => {});
+                return;
+              }
+            }
+            void fallbackToYoutubeIframe(currentTrack, currentTrack.videoId);
+          }
+        }, 3000);
+      }
+      return () => {
+        cancelled = true;
+        clearAudioStallTimer();
+      };
     }
 
     (async () => {
@@ -1191,7 +1271,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       // === WEB BROWSER (CHROME & iOS SAFARI) ENGINE ===
-      // Prioritize edge proxy (/api/stream?proxy=...) with Referer headers so mobile browsers play real audio with sound
       activeEngineRef.current = 'audio';
       backgroundAudioKeepAlive.stop();
       const proxiedPrimary =
@@ -1204,6 +1283,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       fallbackUrlsRef.current = webQueue.slice(1);
       fallbackIdxRef.current = 0;
 
+      audio.muted = isMutedRef.current;
       audio.volume = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
       audio.src = webQueue[0];
       audio.playbackRate = playbackSpeedRef.current;
@@ -1230,7 +1310,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
             void fallbackToYoutubeIframe(hydratedTrack, resolved.youtubeVideoId);
           }
-        }, 2500);
+        }, 3000);
       }
 
       try {
@@ -1273,6 +1353,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   useEffect(() => {
     const effectiveVol = isMuted ? 0 : Math.min(1, Math.max(0, volume));
     if (audioRef.current) {
+      audioRef.current.muted = isMuted;
       audioRef.current.volume = effectiveVol;
     }
     const bridge = getNativeBridge();
@@ -1368,6 +1449,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       radioSeedIdRef.current = null;
       setOriginalContext(sourceList);
       (window as any).__psTrackDur = Number(track.duration || 0);
+      startWebAudioSynchronouslyOnTap(track);
       setCurrentTrack(track);
       setPlayNonce((n) => n + 1);
       setUnshuffledUpNext(afterTracks);
@@ -1377,38 +1459,43 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         void populateRelatedQueueInBackground(track);
       }
     },
-    [populateRelatedQueueInBackground]
+    [populateRelatedQueueInBackground, startWebAudioSynchronouslyOnTap]
   );
 
-  const playTrackList = useCallback((tracks: Track[], startIndex = 0, shuffleStart = false) => {
-    const playable = tracks.filter((t) => isTrackPlayable(t));
-    if (playable.length === 0) return;
+  const playTrackList = useCallback(
+    (tracks: Track[], startIndex = 0, shuffleStart = false) => {
+      const playable = tracks.filter((t) => isTrackPlayable(t));
+      if (playable.length === 0) return;
 
-    if (currentTrackRef.current) {
-      setPlayHistory((prev) => [...prev.slice(-49), currentTrackRef.current!]);
-    }
+      if (currentTrackRef.current) {
+        setPlayHistory((prev) => [...prev.slice(-49), currentTrackRef.current!]);
+      }
 
-    radioSeedIdRef.current = null;
-    setOriginalContext(playable);
+      radioSeedIdRef.current = null;
+      setOriginalContext(playable);
 
-    if (shuffleStart) {
-      setIsShuffled(true);
-      const shuffled = fisherYatesShuffle(playable);
-      const [first, ...rest] = shuffled;
-      setCurrentTrack(first);
-      setPlayNonce((n) => n + 1);
-      setUpNext(rest);
-      setUnshuffledUpNext(playable.filter((t) => t.id !== first.id));
-    } else {
-      const safeIndex = Math.min(Math.max(startIndex, 0), playable.length - 1);
-      const first = playable[safeIndex];
-      const rest = playable.slice(safeIndex + 1);
-      setCurrentTrack(first);
-      setPlayNonce((n) => n + 1);
-      setUnshuffledUpNext(rest);
-      setUpNext(isShuffledRef.current ? fisherYatesShuffle(rest) : rest);
-    }
-  }, []);
+      if (shuffleStart) {
+        setIsShuffled(true);
+        const shuffled = fisherYatesShuffle(playable);
+        const [first, ...rest] = shuffled;
+        startWebAudioSynchronouslyOnTap(first);
+        setCurrentTrack(first);
+        setPlayNonce((n) => n + 1);
+        setUpNext(rest);
+        setUnshuffledUpNext(playable.filter((t) => t.id !== first.id));
+      } else {
+        const safeIndex = Math.min(Math.max(startIndex, 0), playable.length - 1);
+        const first = playable[safeIndex];
+        const rest = playable.slice(safeIndex + 1);
+        startWebAudioSynchronouslyOnTap(first);
+        setCurrentTrack(first);
+        setPlayNonce((n) => n + 1);
+        setUnshuffledUpNext(rest);
+        setUpNext(isShuffledRef.current ? fisherYatesShuffle(rest) : rest);
+      }
+    },
+    [startWebAudioSynchronouslyOnTap]
+  );
 
   const togglePlayPause = useCallback(() => {
     if (!currentTrackRef.current) return;
@@ -1483,6 +1570,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setUpNext((prev) => [cur, ...prev]);
         setUnshuffledUpNext((prev) => [cur, ...prev]);
       }
+      startWebAudioSynchronouslyOnTap(prevTrack);
       setCurrentTrack(prevTrack);
       setPlayNonce((n) => n + 1);
       return;
@@ -1496,7 +1584,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       audioRef.current.currentTime = 0;
     }
     setCurrentTime(0);
-  }, []);
+  }, [startWebAudioSynchronouslyOnTap]);
 
   const seekTo = useCallback(
     (time: number) => {
@@ -1667,32 +1755,40 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     showToast('Cleared Next in Queue');
   }, [showToast]);
 
-  const jumpToUserQueueIndex = useCallback((index: number) => {
-    const pinned = userQueueRef.current;
-    if (index < 0 || index >= pinned.length) return;
-    const chosen = pinned[index];
-    const remainingPinned = pinned.slice(index + 1);
-    if (currentTrackRef.current) {
-      setPlayHistory((prev) => [...prev.slice(-49), currentTrackRef.current!]);
-    }
-    setUserQueue(remainingPinned);
-    setCurrentTrack(chosen);
-    setPlayNonce((n) => n + 1);
-  }, []);
+  const jumpToUserQueueIndex = useCallback(
+    (index: number) => {
+      const pinned = userQueueRef.current;
+      if (index < 0 || index >= pinned.length) return;
+      const chosen = pinned[index];
+      const remainingPinned = pinned.slice(index + 1);
+      if (currentTrackRef.current) {
+        setPlayHistory((prev) => [...prev.slice(-49), currentTrackRef.current!]);
+      }
+      setUserQueue(remainingPinned);
+      startWebAudioSynchronouslyOnTap(chosen);
+      setCurrentTrack(chosen);
+      setPlayNonce((n) => n + 1);
+    },
+    [startWebAudioSynchronouslyOnTap]
+  );
 
-  const jumpToUpNextIndex = useCallback((index: number) => {
-    const list = upNextRef.current;
-    if (index < 0 || index >= list.length) return;
-    const chosen = list[index];
-    const rest = list.slice(index + 1);
-    if (currentTrackRef.current) {
-      setPlayHistory((prev) => [...prev.slice(-49), currentTrackRef.current!]);
-    }
-    setUpNext(rest);
-    setUnshuffledUpNext((prev) => prev.filter((t) => rest.some((r) => r.id === t.id)));
-    setCurrentTrack(chosen);
-    setPlayNonce((n) => n + 1);
-  }, []);
+  const jumpToUpNextIndex = useCallback(
+    (index: number) => {
+      const list = upNextRef.current;
+      if (index < 0 || index >= list.length) return;
+      const chosen = list[index];
+      const rest = list.slice(index + 1);
+      if (currentTrackRef.current) {
+        setPlayHistory((prev) => [...prev.slice(-49), currentTrackRef.current!]);
+      }
+      setUpNext(rest);
+      setUnshuffledUpNext((prev) => prev.filter((t) => rest.some((r) => r.id === t.id)));
+      startWebAudioSynchronouslyOnTap(chosen);
+      setCurrentTrack(chosen);
+      setPlayNonce((n) => n + 1);
+    },
+    [startWebAudioSynchronouslyOnTap]
+  );
 
   const setPlaybackSpeed = useCallback(
     (speed: PlaybackSpeed) => {
