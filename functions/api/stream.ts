@@ -113,7 +113,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   const videoIdParam = url.searchParams.get('v');
   const queryParam = url.searchParams.get('q');
 
-  // 1. Proxy mode for direct audio streams
+  // 1. Proxy mode for direct audio streams (with JioSaavn Referer & Range support for Chrome/iOS Safari)
   if (proxyTarget) {
     try {
       const parsedTarget = new URL(proxyTarget);
@@ -125,8 +125,13 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       if (rangeHeader) forwardHeaders.set('Range', rangeHeader);
       forwardHeaders.set(
         'User-Agent',
-        'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36'
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
       );
+      forwardHeaders.set('Accept', '*/*');
+      if (parsedTarget.hostname.includes('saavncdn') || parsedTarget.hostname.includes('jiosaavn')) {
+        forwardHeaders.set('Referer', 'https://www.jiosaavn.com/');
+        forwardHeaders.set('Origin', 'https://www.jiosaavn.com');
+      }
 
       const upstream = await fetch(parsedTarget.toString(), {
         method: request.method,
@@ -140,8 +145,11 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         const val = upstream.headers.get(h);
         if (val) respHeaders.set(h, val);
       }
-      if (!respHeaders.has('Content-Type')) {
+      if (!respHeaders.has('Content-Type') || respHeaders.get('Content-Type') === 'application/octet-stream') {
         respHeaders.set('Content-Type', 'audio/mp4');
+      }
+      if (!respHeaders.has('Accept-Ranges')) {
+        respHeaders.set('Accept-Ranges', 'bytes');
       }
 
       return new Response(upstream.body, {
