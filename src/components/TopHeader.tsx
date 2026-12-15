@@ -66,7 +66,6 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   const [isDeleting, setIsDeleting] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  // Desktop live predictive autocomplete state
   const [searchSuggestOpen, setSearchSuggestOpen] = useState(false);
   const [suggestions, setSuggestions] = useState<PredictiveSuggestion[]>([]);
   const [loadingSuggestions, setLoadingSuggestions] = useState(false);
@@ -116,7 +115,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       } finally {
         if (!cancelled) setLoadingSuggestions(false);
       }
-    }, 200);
+    }, 180);
 
     return () => {
       cancelled = true;
@@ -180,8 +179,6 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       return;
     }
     if (item.type === 'song' && item.track) {
-      onFocusSearch();
-      onSearchChange(item.queryText);
       playTrack(item.track, [item.track]);
       return;
     }
@@ -199,7 +196,6 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   return (
     <>
       <header className="sticky top-0 z-30 h-16 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 bg-[#121212]/96 border-b border-white/[0.06]">
-        {/* Left: Mobile Brand + Desktop History Controls */}
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
@@ -234,7 +230,6 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           </div>
         </div>
 
-        {/* Center: Desktop Search Bar with Live Predictive Autocomplete */}
         <div className="hidden md:flex flex-1 max-w-md" ref={searchWrapRef}>
           <div className="relative w-full">
             <Search
@@ -263,7 +258,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   setSearchSuggestOpen(false);
                 }
               }}
-              placeholder="Search songs, artists, albums (e.g. Veezha Veera, Hukum Hindi)..."
+              placeholder="Search songs, BGM, phonks, artists..."
               className="w-full pl-10 pr-9 py-2.5 rounded-full bg-[#242424] hover:bg-[#2A2A2A] focus:bg-[#2A2A2A] text-sm text-white placeholder-[#B3B3B3] border border-transparent focus:border-white/25 focus:outline-none transition-colors"
             />
             {searchQuery && (
@@ -293,7 +288,6 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           </div>
         </div>
 
-        {/* Right: In-App PWA Install Button + Multi-Guest Account Pill Menu */}
         <div className="flex items-center gap-2 shrink-0">
           <PWAInstallButton />
           <div className="relative" ref={dropdownRef}>
@@ -323,7 +317,6 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 role="menu"
                 className="absolute right-0 top-full mt-2 w-72 sm:w-80 bg-[#222222] border border-white/12 rounded-xl shadow-2xl shadow-black/80 py-2 z-50 overflow-hidden"
               >
-                {/* a) Active Account Badge + Quick Copy Guest ID */}
                 <div className="px-4 py-3 border-b border-white/10 bg-white/[0.02]">
                   <div className="flex items-center justify-between gap-2 mb-1.5">
                     <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-[#1DB954]">
@@ -362,7 +355,6 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   </p>
                 </div>
 
-                {/* b) Switch Account List */}
                 <div className="py-1.5 border-b border-white/10">
                   <div className="px-4 py-1 flex items-center justify-between">
                     <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#B3B3B3]">
@@ -402,7 +394,6 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   )}
                 </div>
 
-                {/* c) Create New Guest ID + Preferences & Security */}
                 <div className="py-1 border-b border-white/10">
                   <button
                     type="button"
@@ -438,7 +429,6 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   </button>
                 </div>
 
-                {/* d) Sign Out & e) Permanent Account Wipe */}
                 <div className="pt-1">
                   <button
                     type="button"
@@ -467,7 +457,6 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         </div>
       </header>
 
-      {/* Permanent Account Wipe Confirmation Modal */}
       {deleteConfirmOpen && (
         <div
           className="fixed inset-0 z-[90] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
