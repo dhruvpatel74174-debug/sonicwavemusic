@@ -315,12 +315,26 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, []);
 
-  // Pause native Android MediaPlayer when switching to Web/YouTube so two tracks never overlap
-  const pauseNativeMediaPlayer = useCallback(() => {
-    const bridge = getNativeBridge();
-    if (bridge) {
+  const haltAllOtherEnginesExcept = useCallback((keep: 'native_android' | 'audio' | 'youtube_iframe') => {
+    if (keep !== 'native_android') {
+      const bridge = getNativeBridge();
+      if (bridge) {
+        try {
+          bridge.pause();
+        } catch {}
+      }
+    }
+    if (keep !== 'youtube_iframe') {
       try {
-        bridge.pause();
+        youtubeIframeController.stop();
+      } catch {}
+      try {
+        backgroundAudioKeepAlive.stop();
+      } catch {}
+    }
+    if (keep !== 'audio' && audioRef.current) {
+      try {
+        audioRef.current.pause();
       } catch {}
     }
   }, []);
@@ -341,7 +355,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           !track.isLocal &&
           !safeDirect.includes('googlevideo.com')
         ) {
-          youtubeIframeController.stop();
+          haltAllOtherEnginesExcept('native_android');
           syncStartedTrackIdRef.current = track.id;
           activeEngineRef.current = 'native_android';
           const rawFallbacks = (track.fallbackAudioUrls || [])
@@ -369,8 +383,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             );
           } catch {}
         } else {
-          // Track needs YouTube / stream resolution: pause any currently playing native track first
-          pauseNativeMediaPlayer();
+          haltAllOtherEnginesExcept('youtube_iframe');
         }
         return;
       }
@@ -379,6 +392,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!audio || track.isLocal) return;
       if (!safeDirect || !safeDirect.startsWith('http')) return;
 
+      haltAllOtherEnginesExcept('audio');
       const proxiedPrimary = wrapWithEdgeStreamProxy(safeDirect);
       const rawFallbacks = (track.fallbackAudioUrls || [])
         .map((u) => upgradeToHttpsUrl(u, true))
@@ -395,15 +409,13 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       fallbackUrlsRef.current = queue.slice(1);
       fallbackIdxRef.current = 0;
 
-      youtubeIframeController.stop();
-      backgroundAudioKeepAlive.stop();
       audio.volume = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
       audio.src = queue[0];
       audio.playbackRate = playbackSpeedRef.current;
       audio.load();
       void audio.play().catch(() => {});
     },
-    [pauseNativeMediaPlayer]
+    [haltAllOtherEnginesExcept]
   );
 
   const syncMediaSessionPosition = useCallback(
@@ -485,11 +497,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const fallbackToYoutubeIframe = useCallback(
     async (track: Track, explicitVideoId?: string) => {
-      pauseNativeMediaPlayer();
-      const audio = audioRef.current;
-      if (audio) {
-        audio.pause();
-        audio.removeAttribute('src');
+      haltAllOtherEnginesExcept('youtube_iframe');
+      if (audioRef.current) {
+        audioRef.current.removeAttribute('src');
       }
       activeEngineRef.current = 'youtube_iframe';
       setIsLoadingAudio(true);
@@ -528,7 +538,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setAudioError('Could not start stream for this track');
       }
     },
-    [pauseNativeMediaPlayer, recordRecentlyPlayed]
+    [haltAllOtherEnginesExcept, recordRecentlyPlayed]
   );
 
   const getTrackUrlForQuality = useCallback(
@@ -802,6 +812,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       if (state === 'playing') {
+        haltAllOtherEnginesExcept('native_android');
         userPausedRef.current = false;
         consecutiveSkipCountRef.current = 0;
         setIsPlaying(true);
@@ -850,10 +861,13 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (!currentTrackRef.current) return;
         userPausedRef.current = false;
         if (bridge && activeEngineRef.current === 'native_android') {
+          haltAllOtherEnginesExcept('native_android');
           bridge.resume();
         } else if (activeEngineRef.current === 'youtube_iframe') {
+          haltAllOtherEnginesExcept('youtube_iframe');
           youtubeIframeController.play();
         } else if (audioRef.current) {
+          haltAllOtherEnginesExcept('audio');
           void audioRef.current.play().catch(() => {});
         }
       } else if (action === 'pause') {
@@ -901,7 +915,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       delete window.__onNativeMediaState;
       delete window.__onNativeMediaAction;
     };
-  }, [advanceToNextTrack, fallbackToYoutubeIframe, startPlaybackImmediatelyOnTap]);
+  }, [advanceToNextTrack, fallbackToYoutubeIframe, haltAllOtherEnginesExcept, startPlaybackImmediatelyOnTap]);
 
   useEffect(() => {
     const audio = document.createElement('audio');
@@ -945,6 +959,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     };
     const handlePlay = () => {
+      haltAllOtherEnginesExcept('audio');
       userPausedRef.current = false;
       clearAudioStallTimer();
       consecutiveSkipCountRef.current = 0;
@@ -954,7 +969,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setIsLoadingAudio(false);
       setAudioError(null);
       audio.playbackRate = playbackSpeedRef.current;
-      backgroundAudioKeepAlive.stop();
       if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
         try {
           navigator.mediaSession.playbackState = 'playing';
@@ -1052,6 +1066,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     advanceToNextTrack,
     clearAudioStallTimer,
     fallbackToYoutubeIframe,
+    haltAllOtherEnginesExcept,
     prefetchUpcomingTrack,
     syncMediaSessionPosition,
   ]);
@@ -1071,6 +1086,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       onStatusChange: (status) => {
         if (activeEngineRef.current !== 'youtube_iframe') return;
         if (status === 'playing') {
+          haltAllOtherEnginesExcept('youtube_iframe');
           userPausedRef.current = false;
           consecutiveSkipCountRef.current = 0;
           setIsPlaying(true);
@@ -1078,8 +1094,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           setAudioError(null);
           if (typeof document !== 'undefined' && document.hidden) {
             backgroundAudioKeepAlive.start();
-          } else {
-            backgroundAudioKeepAlive.stop();
           }
           syncMediaSessionPosition(
             youtubeIframeController.getCurrentTime(),
@@ -1128,7 +1142,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setAudioError('Full official stream unavailable for this track yet');
       },
     });
-  }, [advanceToNextTrack, syncMediaSessionPosition]);
+  }, [advanceToNextTrack, haltAllOtherEnginesExcept, syncMediaSessionPosition]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -1151,8 +1165,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (!alreadyStartedOnTap && audio) {
       audio.pause();
     }
-    youtubeIframeController.stop();
-    backgroundAudioKeepAlive.stop();
 
     if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
       try {
@@ -1212,8 +1224,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!isDirectProgressiveStream && (useYoutubeIframe || resolved.youtubeVideoId)) {
         const vidToPlay = resolved.youtubeVideoId || currentTrack.videoId;
         if (vidToPlay) {
-          // Stop/pause native Android MediaPlayer so previous song (like Ashke) never keeps playing behind YouTube track
-          pauseNativeMediaPlayer();
+          haltAllOtherEnginesExcept('youtube_iframe');
           activeEngineRef.current = 'youtube_iframe';
           fallbackUrlsRef.current = [];
           fallbackIdxRef.current = 0;
@@ -1316,7 +1327,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       // === NATIVE ANDROID APK ENGINE ===
       if (nativeBridge && src.startsWith('http')) {
-        youtubeIframeController.stop();
+        haltAllOtherEnginesExcept('native_android');
         activeEngineRef.current = 'native_android';
         try {
           nativeBridge.setVolume(isMutedRef.current ? 0 : volumeRef.current);
@@ -1340,8 +1351,8 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       // === WEB BROWSER (CHROME & iOS SAFARI) ENGINE ===
       if (!audio) return;
+      haltAllOtherEnginesExcept('audio');
       activeEngineRef.current = 'audio';
-      backgroundAudioKeepAlive.stop();
       const webQueue = [proxiedSrc, src, ...nativeFallbacks].filter(
         (u, i, arr) => Boolean(u) && arr.indexOf(u) === i
       );
@@ -1413,7 +1424,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         window.clearTimeout(skipTimer);
       }
     };
-  }, [currentTrack?.id, playNonce]);
+  }, [currentTrack?.id, playNonce, haltAllOtherEnginesExcept]);
 
   useEffect(() => {
     const effectiveVol = isMuted ? 0 : Math.min(1, Math.max(0, volume));
@@ -1471,6 +1482,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             userPausedRef.current = true;
             bridge.pause();
           } else {
+            haltAllOtherEnginesExcept('native_android');
             userPausedRef.current = false;
             bridge.resume();
           }
@@ -1482,6 +1494,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             youtubeIframeController.pause();
             setIsPlaying(false);
           } else {
+            haltAllOtherEnginesExcept('youtube_iframe');
             userPausedRef.current = false;
             youtubeIframeController.play();
             setIsPlaying(true);
@@ -1490,6 +1503,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
         if (audioRef.current?.src) {
           if (audioRef.current.paused) {
+            haltAllOtherEnginesExcept('audio');
             userPausedRef.current = false;
             void audioRef.current.play().catch(() => {});
           } else {
@@ -1524,7 +1538,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         void populateRelatedQueueInBackground(track);
       }
     },
-    [populateRelatedQueueInBackground, startPlaybackImmediatelyOnTap]
+    [haltAllOtherEnginesExcept, populateRelatedQueueInBackground, startPlaybackImmediatelyOnTap]
   );
 
   const playTrackList = useCallback(
@@ -1570,6 +1584,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         userPausedRef.current = true;
         bridge.pause();
       } else {
+        haltAllOtherEnginesExcept('native_android');
         userPausedRef.current = false;
         bridge.resume();
       }
@@ -1582,6 +1597,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         backgroundAudioKeepAlive.stop();
         setIsPlaying(false);
       } else {
+        haltAllOtherEnginesExcept('youtube_iframe');
         userPausedRef.current = false;
         youtubeIframeController.play();
         setIsPlaying(true);
@@ -1591,6 +1607,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const audio = audioRef.current;
     if (!audio) return;
     if (audio.paused) {
+      haltAllOtherEnginesExcept('audio');
       userPausedRef.current = false;
       void audio.play().catch(() => {
         setPlayNonce((n) => n + 1);
@@ -1599,7 +1616,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       userPausedRef.current = true;
       audio.pause();
     }
-  }, []);
+  }, [haltAllOtherEnginesExcept]);
 
   const playNext = useCallback(() => {
     advanceToNextTrack(false);
@@ -2064,15 +2081,17 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       userPausedRef.current = false;
       const bridge = getNativeBridge();
       if (bridge && activeEngineRef.current === 'native_android') {
+        haltAllOtherEnginesExcept('native_android');
         bridge.resume();
       } else if (activeEngineRef.current === 'youtube_iframe') {
+        haltAllOtherEnginesExcept('youtube_iframe');
         youtubeIframeController.play();
         if (typeof document !== 'undefined' && document.hidden) {
           backgroundAudioKeepAlive.start();
         }
         setIsPlaying(true);
       } else if (audioRef.current) {
-        backgroundAudioKeepAlive.stop();
+        haltAllOtherEnginesExcept('audio');
         void audioRef.current.play().catch(() => {});
       }
     });
@@ -2144,7 +2163,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       safeSetHandler('seekforward', null);
       safeSetHandler('seekto', null);
     };
-  }, [playNext, playPrevious, seekTo]);
+  }, [haltAllOtherEnginesExcept, playNext, playPrevious, seekTo]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
