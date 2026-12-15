@@ -370,7 +370,6 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         forwardHeaders.set('Range', rangeHeader);
       }
 
-      // Match User-Agent to upstream CDN so googlevideo & saavncdn never return 403
       if (parsedTarget.hostname.includes('googlevideo.com')) {
         const clientParam = parsedTarget.searchParams.get('c') || '';
         if (clientParam === 'IOS') {
