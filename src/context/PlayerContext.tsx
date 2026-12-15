@@ -96,6 +96,10 @@ function wrapWithEdgeStreamProxy(rawUrl: string): string {
   return `${origin}/api/stream?proxy=${encodeURIComponent(rawUrl)}`;
 }
 
+// 1-second silent WAV data URI for instant synchronous iOS Safari / Chrome audio unlock on user tap
+const SILENT_UNLOCK_WAV =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
 interface PlayerContextValue {
   currentTrack: Track | null;
   userQueue: Track[];
@@ -190,6 +194,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const prefetchAudioRef = useRef<HTMLAudioElement | null>(null);
   const prefetchedTrackIdRef = useRef<string | null>(null);
+  const webAudioUnlockedRef = useRef<boolean>(false);
   const fadeRafRef = useRef<number | null>(null);
   const audioStallTimerRef = useRef<number | null>(null);
   const fallbackUrlsRef = useRef<string[]>([]);
@@ -272,48 +277,28 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, []);
 
-  // Multi-step Back Button Handler:
-  // 1st Back -> Close Equalizer or Queue Drawer (keep Now Playing open)
-  // 2nd Back -> Close Now Playing Full-Screen -> Drop down to Mini-Player
-  // 3rd Back -> Navigate back to Home tab if on Search/Library/Import
-  const handleBackNavigationStep = useCallback((): boolean => {
-    if (isEqualizerOpenRef.current) {
-      isEqualizerOpenRef.current = false;
-      setIsEqualizerOpenState(false);
-      return true;
+  // Synchronously unlock HTML5 <audio> on the user's tap gesture (fixes iOS Safari & Chrome 0:00 autoplay stalls)
+  const unlockBrowserAudioElement = useCallback(() => {
+    if (getNativeBridge() || webAudioUnlockedRef.current) return;
+    const audio = audioRef.current;
+    if (!audio) return;
+    webAudioUnlockedRef.current = true;
+    try {
+      audio.src = SILENT_UNLOCK_WAV;
+      const p = audio.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          if (audio.src === SILENT_UNLOCK_WAV) {
+            audio.pause();
+          }
+        }).catch(() => {
+          webAudioUnlockedRef.current = false;
+        });
+      }
+    } catch {
+      webAudioUnlockedRef.current = false;
     }
-    if (isQueueDrawerOpenRef.current) {
-      isQueueDrawerOpenRef.current = false;
-      setIsQueueDrawerOpenState(false);
-      return true;
-    }
-    if (isNowPlayingOpenRef.current) {
-      isNowPlayingOpenRef.current = false;
-      setIsNowPlayingOpenState(false);
-      return true;
-    }
-    const homeBtn =
-      typeof document !== 'undefined'
-        ? (document.querySelector('[data-nav-tab="home"], button[aria-label="Home"]') as HTMLElement | null)
-        : null;
-    if (homeBtn && homeBtn.getAttribute('aria-current') !== 'page') {
-      homeBtn.click();
-      return true;
-    }
-    return false;
   }, []);
-
-  useEffect(() => {
-    window.__handleAndroidBackButton = handleBackNavigationStep;
-    const onPopState = () => {
-      handleBackNavigationStep();
-    };
-    window.addEventListener('popstate', onPopState);
-    return () => {
-      delete window.__handleAndroidBackButton;
-      window.removeEventListener('popstate', onPopState);
-    };
-  }, [handleBackNavigationStep]);
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -559,14 +544,14 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           .filter((u): u is string => Boolean(u));
 
         const orderedFallbacks: string[] = [];
+        const proxiedDirect = wrapWithEdgeStreamProxy(safeDirect);
+        if (proxiedDirect !== safeDirect && !orderedFallbacks.includes(proxiedDirect)) {
+          orderedFallbacks.push(proxiedDirect);
+        }
         for (const u of rawFallbacks) {
           if (u !== safeDirect && !orderedFallbacks.includes(u)) {
             orderedFallbacks.push(u);
           }
-        }
-        const proxiedDirect = wrapWithEdgeStreamProxy(safeDirect);
-        if (proxiedDirect !== safeDirect && !orderedFallbacks.includes(proxiedDirect)) {
-          orderedFallbacks.push(proxiedDirect);
         }
         for (const u of rawFallbacks) {
           const proxied = wrapWithEdgeStreamProxy(u);
@@ -590,7 +575,12 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (resolved.playbackMode === 'audio' && resolved.url && resolved.url.startsWith('https://')) {
         const allUrls = [resolved.url, ...(resolved.fallbackUrls || [])].filter(Boolean);
         const directFirst = allUrls.find((u) => !u.includes('/api/stream?proxy=')) || allUrls[0];
-        const rest = allUrls.filter((u) => u !== directFirst);
+        const proxiedFirst = wrapWithEdgeStreamProxy(directFirst);
+        const rest: string[] = [];
+        if (proxiedFirst !== directFirst) rest.push(proxiedFirst);
+        for (const u of allUrls) {
+          if (u !== directFirst && !rest.includes(u)) rest.push(u);
+        }
         return {
           ...resolved,
           url: directFirst,
@@ -774,7 +764,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [populateRelatedQueueInBackground, showToast, triggerEndlessRadio]
   );
 
-  // Native Android MediaPlaybackService event listeners
+  // Native Android MediaPlaybackService event listeners (APK only)
   useEffect(() => {
     window.__onNativeMediaState = (state, posSec, durSec) => {
       if (activeEngineRef.current !== 'native_android') return;
@@ -907,6 +897,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     prefetchAudioRef.current = prefetcher;
 
     const handleTimeUpdate = () => {
+      if (audio.src === SILENT_UNLOCK_WAV) return;
       const t = audio.currentTime || 0;
       if (t > 0.1) {
         clearAudioStallTimer();
@@ -923,6 +914,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     };
     const handleDurationChange = () => {
+      if (audio.src === SILENT_UNLOCK_WAV) return;
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
         durationRef.current = audio.duration;
         setDuration(audio.duration);
@@ -930,6 +922,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     };
     const handlePlay = () => {
+      if (audio.src === SILENT_UNLOCK_WAV) return;
       userPausedRef.current = false;
       clearAudioStallTimer();
       consecutiveSkipCountRef.current = 0;
@@ -949,11 +942,13 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     };
     const handleSeeked = () => {
+      if (audio.src === SILENT_UNLOCK_WAV) return;
       if (!audio.paused && activeEngineRef.current === 'audio') {
         fadeInNativeAudio(audio);
       }
     };
     const handlePause = () => {
+      if (audio.src === SILENT_UNLOCK_WAV) return;
       cancelAudioFade();
       setIsPlaying(false);
       if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
@@ -965,12 +960,17 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         syncMediaSessionPosition(audio.currentTime || 0, audio.duration, true);
       }
     };
-    const handleWaiting = () => setIsLoadingAudio(true);
+    const handleWaiting = () => {
+      if (audio.src === SILENT_UNLOCK_WAV) return;
+      setIsLoadingAudio(true);
+    };
     const handleCanPlay = () => {
+      if (audio.src === SILENT_UNLOCK_WAV) return;
       clearAudioStallTimer();
       setIsLoadingAudio(false);
     };
     const handleError = () => {
+      if (audio.src === SILENT_UNLOCK_WAV) return;
       if (activeEngineRef.current !== 'audio') return;
       clearAudioStallTimer();
 
@@ -998,6 +998,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setAudioError('Full official stream unavailable for this track yet');
     };
     const handleEnded = () => {
+      if (audio.src === SILENT_UNLOCK_WAV) return;
       if (activeEngineRef.current !== 'audio') return;
       advanceToNextTrack(true);
     };
@@ -1256,6 +1257,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setCurrentTrack((prev) => (prev && prev.id === hydratedTrack.id ? hydratedTrack : prev));
       }
 
+      // Native Android APK path (untouched)
       const nativeBridge = getNativeBridge();
       if (nativeBridge && src.startsWith('http')) {
         activeEngineRef.current = 'native_android';
@@ -1279,6 +1281,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       }
 
+      // Web Browser (Android Chrome & iOS Safari) path with fast 1.5s fallback to edge proxy
       activeEngineRef.current = 'audio';
       backgroundAudioKeepAlive.stop();
       audio.src = src;
@@ -1290,7 +1293,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           if (
             !cancelled &&
             activeEngineRef.current === 'audio' &&
-            (audio.currentTime || 0) < 0.2
+            (audio.currentTime || 0) < 0.15
           ) {
             const backups = fallbackUrlsRef.current;
             if (fallbackIdxRef.current < backups.length) {
@@ -1298,6 +1301,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               fallbackIdxRef.current += 1;
               if (nextUrl && nextUrl !== audio.src) {
                 audio.src = nextUrl;
+                audio.playbackRate = playbackSpeedRef.current;
                 audio.load();
                 void audio.play().catch(() => {});
                 return;
@@ -1305,7 +1309,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
             void fallbackToYoutubeIframe(hydratedTrack, resolved.youtubeVideoId);
           }
-        }, 4500);
+        }, 1500);
       }
 
       try {
@@ -1314,6 +1318,20 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         recordRecentlyPlayed(hydratedTrack);
       } catch {
         clearAudioStallTimer();
+        const backups = fallbackUrlsRef.current;
+        if (!cancelled && fallbackIdxRef.current < backups.length) {
+          const nextUrl = backups[fallbackIdxRef.current];
+          fallbackIdxRef.current += 1;
+          if (nextUrl) {
+            audio.src = nextUrl;
+            audio.load();
+            try {
+              await audio.play();
+              recordRecentlyPlayed(hydratedTrack);
+              return;
+            } catch {}
+          }
+        }
         if (!cancelled && !currentTrack.isLocal) {
           void fallbackToYoutubeIframe(hydratedTrack, resolved.youtubeVideoId);
         } else {
@@ -1381,6 +1399,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const playTrack = useCallback(
     (track: Track, list?: Track[]) => {
+      unlockBrowserAudioElement();
       if (currentTrackRef.current?.id === track.id) {
         const bridge = getNativeBridge();
         if (bridge && activeEngineRef.current === 'native_android') {
@@ -1403,7 +1422,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           }
           return;
         }
-        if (audioRef.current?.src) {
+        if (audioRef.current?.src && audioRef.current.src !== SILENT_UNLOCK_WAV) {
           if (audioRef.current.paused) {
             userPausedRef.current = false;
             void audioRef.current.play().catch(() => {});
@@ -1438,41 +1457,46 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         void populateRelatedQueueInBackground(track);
       }
     },
-    [populateRelatedQueueInBackground]
+    [populateRelatedQueueInBackground, unlockBrowserAudioElement]
   );
 
-  const playTrackList = useCallback((tracks: Track[], startIndex = 0, shuffleStart = false) => {
-    const playable = tracks.filter((t) => isTrackPlayable(t));
-    if (playable.length === 0) return;
+  const playTrackList = useCallback(
+    (tracks: Track[], startIndex = 0, shuffleStart = false) => {
+      unlockBrowserAudioElement();
+      const playable = tracks.filter((t) => isTrackPlayable(t));
+      if (playable.length === 0) return;
 
-    if (currentTrackRef.current) {
-      setPlayHistory((prev) => [...prev.slice(-49), currentTrackRef.current!]);
-    }
+      if (currentTrackRef.current) {
+        setPlayHistory((prev) => [...prev.slice(-49), currentTrackRef.current!]);
+      }
 
-    radioSeedIdRef.current = null;
-    setOriginalContext(playable);
+      radioSeedIdRef.current = null;
+      setOriginalContext(playable);
 
-    if (shuffleStart) {
-      setIsShuffled(true);
-      const shuffled = fisherYatesShuffle(playable);
-      const [first, ...rest] = shuffled;
-      setCurrentTrack(first);
-      setPlayNonce((n) => n + 1);
-      setUpNext(rest);
-      setUnshuffledUpNext(playable.filter((t) => t.id !== first.id));
-    } else {
-      const safeIndex = Math.min(Math.max(startIndex, 0), playable.length - 1);
-      const first = playable[safeIndex];
-      const rest = playable.slice(safeIndex + 1);
-      setCurrentTrack(first);
-      setPlayNonce((n) => n + 1);
-      setUnshuffledUpNext(rest);
-      setUpNext(isShuffledRef.current ? fisherYatesShuffle(rest) : rest);
-    }
-  }, []);
+      if (shuffleStart) {
+        setIsShuffled(true);
+        const shuffled = fisherYatesShuffle(playable);
+        const [first, ...rest] = shuffled;
+        setCurrentTrack(first);
+        setPlayNonce((n) => n + 1);
+        setUpNext(rest);
+        setUnshuffledUpNext(playable.filter((t) => t.id !== first.id));
+      } else {
+        const safeIndex = Math.min(Math.max(startIndex, 0), playable.length - 1);
+        const first = playable[safeIndex];
+        const rest = playable.slice(safeIndex + 1);
+        setCurrentTrack(first);
+        setPlayNonce((n) => n + 1);
+        setUnshuffledUpNext(rest);
+        setUpNext(isShuffledRef.current ? fisherYatesShuffle(rest) : rest);
+      }
+    },
+    [unlockBrowserAudioElement]
+  );
 
   const togglePlayPause = useCallback(() => {
     if (!currentTrackRef.current) return;
+    unlockBrowserAudioElement();
     const bridge = getNativeBridge();
     if (bridge && activeEngineRef.current === 'native_android') {
       if (isPlayingRef.current) {
@@ -1500,18 +1524,26 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (!audio) return;
     if (audio.paused) {
       userPausedRef.current = false;
-      void audio.play().catch(() => {});
+      if (!audio.src || audio.src === SILENT_UNLOCK_WAV) {
+        setPlayNonce((n) => n + 1);
+        return;
+      }
+      void audio.play().catch(() => {
+        setPlayNonce((n) => n + 1);
+      });
     } else {
       userPausedRef.current = true;
       audio.pause();
     }
-  }, []);
+  }, [unlockBrowserAudioElement]);
 
   const playNext = useCallback(() => {
+    unlockBrowserAudioElement();
     advanceToNextTrack(false);
-  }, [advanceToNextTrack]);
+  }, [advanceToNextTrack, unlockBrowserAudioElement]);
 
   const playPrevious = useCallback(() => {
+    unlockBrowserAudioElement();
     const bridge = getNativeBridge();
     const activeTime =
       activeEngineRef.current === 'native_android'
@@ -1554,7 +1586,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       audioRef.current.currentTime = 0;
     }
     setCurrentTime(0);
-  }, []);
+  }, [unlockBrowserAudioElement]);
 
   const seekTo = useCallback(
     (time: number) => {
@@ -2055,7 +2087,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       if (document.hidden) {
         if (!userPausedRef.current && activeEngineRef.current === 'audio' && audioRef.current) {
-          if (audioRef.current.paused && audioRef.current.src) {
+          if (audioRef.current.paused && audioRef.current.src && audioRef.current.src !== SILENT_UNLOCK_WAV) {
             void audioRef.current.play().catch(() => {});
           }
         } else if (isPlayingRef.current && activeEngineRef.current === 'youtube_iframe') {
