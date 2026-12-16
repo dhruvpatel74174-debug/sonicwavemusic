@@ -95,14 +95,17 @@ function fisherYatesShuffle<T>(items: T[]): T[] {
   return arr;
 }
 
+function getApiOrigin(): string {
+  if (typeof window !== 'undefined' && window.location.origin.startsWith('http')) {
+    return window.location.origin;
+  }
+  return 'https://sonicwavemusic-2b6.pages.dev';
+}
+
 function wrapWithEdgeStreamProxy(rawUrl: string): string {
   if (!rawUrl || !rawUrl.startsWith('http')) return rawUrl;
   if (rawUrl.includes('/api/stream?proxy=')) return rawUrl;
-  const origin =
-    typeof window !== 'undefined' && window.location.origin.startsWith('http')
-      ? window.location.origin
-      : 'https://sonicwavemusic-2b6.pages.dev';
-  return `${origin}/api/stream?proxy=${encodeURIComponent(rawUrl)}`;
+  return `${getApiOrigin()}/api/stream?proxy=${encodeURIComponent(rawUrl)}`;
 }
 
 function toNativeStreamUrl(rawUrl: string): string {
@@ -116,6 +119,60 @@ function buildNativeYtCandidates(ytStreams: string[]): string[] {
   return [...ytStreams, ...proxied].filter(
     (u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx
   );
+}
+
+async function resolveFastAndEdgeYouTubeStreams(videoId: string): Promise<string[]> {
+  if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return [];
+
+  const bridge = getNativeBridge();
+  if (bridge && typeof bridge.resolveYouTubeAudio === 'function') {
+    try {
+      const rawJson = bridge.resolveYouTubeAudio(videoId);
+      if (rawJson && rawJson.startsWith('[')) {
+        const parsed = JSON.parse(rawJson);
+        if (Array.isArray(parsed)) {
+          const valid = parsed.filter(
+            (u: unknown): u is string => typeof u === 'string' && u.startsWith('http')
+          );
+          if (valid.length > 0) return valid.slice(0, 6);
+        }
+      }
+    } catch {}
+  }
+
+  const edgeCall = (async (): Promise<string[]> => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 7000);
+    try {
+      const res = await fetch(
+        `${getApiOrigin()}/api/stream?v=${encodeURIComponent(videoId)}`,
+        { signal: controller.signal }
+      );
+      if (!res.ok) throw new Error('Edge stream request failed');
+      const data = await res.json();
+      const urls = Array.isArray(data?.urls)
+        ? data.urls.filter(
+            (u: unknown): u is string => typeof u === 'string' && u.startsWith('http')
+          )
+        : [];
+      if (urls.length === 0) throw new Error('Empty edge URLs');
+      return urls;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  })();
+
+  const mirrorCall = (async (): Promise<string[]> => {
+    const urls = await resolveYouTubeAudioStreams(videoId);
+    if (!urls || urls.length === 0) throw new Error('Empty mirror URLs');
+    return urls;
+  })();
+
+  try {
+    return await Promise.any([edgeCall, mirrorCall]);
+  } catch {
+    return [];
+  }
 }
 
 interface PlayerContextValue {
@@ -420,7 +477,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
           }
         }
-      }, 3200);
+      }, 3000);
 
       try {
         bridge.setVolume(isMutedRef.current ? 0 : volumeRef.current);
@@ -600,7 +657,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       const bridge = getNativeBridge();
       if (bridge) {
-        const ytStreams = await resolveYouTubeAudioStreams(vid);
+        const ytStreams = await resolveFastAndEdgeYouTubeStreams(vid);
         if (ytStreams.length > 0) {
           const allCandidates = buildNativeYtCandidates(ytStreams);
           startNativeTrack(
@@ -688,6 +745,35 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           qualityLabel: track.qualityLabel || '320kbps',
           audioUrlHigh: safeDirect,
           audioUrlSaver: safeDirect,
+        };
+      }
+
+      // If track came from YouTube search or already has a valid 11-char videoId,
+      // resolve ONLY that exact videoId and never let Saavn substitute a random wrong song.
+      const hasExplicitYouTubeId =
+        track.source === 'youtube' ||
+        Boolean(track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId));
+
+      if (hasExplicitYouTubeId && track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId)) {
+        const ytStreams = await resolveFastAndEdgeYouTubeStreams(track.videoId);
+        if (ytStreams.length > 0) {
+          const mergedYt = buildNativeYtCandidates(ytStreams);
+          return {
+            playbackMode: 'audio',
+            url: mergedYt[0],
+            fallbackUrls: mergedYt.slice(1),
+            youtubeVideoId: track.videoId,
+            qualityLabel: 'HQ Stream',
+            audioUrlHigh: mergedYt[0],
+            audioUrlSaver: mergedYt[0],
+          };
+        }
+        return {
+          playbackMode: 'youtube_iframe',
+          url: '',
+          fallbackUrls: [],
+          youtubeVideoId: track.videoId,
+          qualityLabel: 'HQ Stream',
         };
       }
 
@@ -1339,9 +1425,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     (async () => {
       const nativeBridge = getNativeBridge();
 
-      // Fast-path for YouTube-sourced tracks in APK: resolve direct + edge-proxied audio immediately
+      // Fast-path for YouTube-sourced tracks in APK: resolve exact videoId via Edge + NewPipeExtractor
       if (nativeBridge && currentTrack.videoId && !currentTrack.audioUrl && !currentTrack.isLocal) {
-        const ytStreams = await resolveYouTubeAudioStreams(currentTrack.videoId);
+        const ytStreams = await resolveFastAndEdgeYouTubeStreams(currentTrack.videoId);
         if (cancelled) return;
         if (ytStreams.length > 0) {
           const allCandidates = buildNativeYtCandidates(ytStreams);
@@ -1365,7 +1451,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (cancelled) return;
 
       if (nativeBridge && !resolved.url && resolved.youtubeVideoId) {
-        const ytStreams = await resolveYouTubeAudioStreams(resolved.youtubeVideoId);
+        const ytStreams = await resolveFastAndEdgeYouTubeStreams(resolved.youtubeVideoId);
         if (cancelled) return;
         if (ytStreams.length > 0) {
           const mergedYt = buildNativeYtCandidates(ytStreams);
