@@ -122,6 +122,7 @@ function buildNativeYtCandidates(ytStreams: string[]): string[] {
 }
 
 const ytStreamCache = new Map<string, string[]>();
+const ytInFlight = new Map<string, Promise<string[]>>();
 
 async function resolveFastAndEdgeYouTubeStreams(videoId: string): Promise<string[]> {
   if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return [];
@@ -129,63 +130,73 @@ async function resolveFastAndEdgeYouTubeStreams(videoId: string): Promise<string
   const cached = ytStreamCache.get(videoId);
   if (cached && cached.length > 0) return cached;
 
-  const bridge = getNativeBridge();
-  if (bridge && typeof bridge.resolveYouTubeAudio === 'function') {
-    try {
-      const rawJson = bridge.resolveYouTubeAudio(videoId);
-      if (rawJson && rawJson.startsWith('[')) {
-        const parsed = JSON.parse(rawJson);
-        if (Array.isArray(parsed)) {
-          const valid = parsed.filter(
-            (u: unknown): u is string => typeof u === 'string' && u.startsWith('http')
-          );
-          if (valid.length > 0) {
-            const sliced = valid.slice(0, 6);
-            ytStreamCache.set(videoId, sliced);
-            return sliced;
+  const existingFlight = ytInFlight.get(videoId);
+  if (existingFlight) return existingFlight;
+
+  const task = (async (): Promise<string[]> => {
+    const bridge = getNativeBridge();
+    if (bridge && typeof bridge.resolveYouTubeAudio === 'function') {
+      try {
+        const rawJson = bridge.resolveYouTubeAudio(videoId);
+        if (rawJson && rawJson.startsWith('[')) {
+          const parsed = JSON.parse(rawJson);
+          if (Array.isArray(parsed)) {
+            const valid = parsed.filter(
+              (u: unknown): u is string => typeof u === 'string' && u.startsWith('http')
+            );
+            if (valid.length > 0) {
+              const sliced = valid.slice(0, 6);
+              ytStreamCache.set(videoId, sliced);
+              return sliced;
+            }
           }
         }
+      } catch {}
+    }
+
+    const edgeCall = (async (): Promise<string[]> => {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 2400);
+      try {
+        const res = await fetch(
+          `${getApiOrigin()}/api/stream?v=${encodeURIComponent(videoId)}`,
+          { signal: controller.signal }
+        );
+        if (!res.ok) throw new Error('Edge stream request failed');
+        const data = await res.json();
+        const urls = Array.isArray(data?.urls)
+          ? data.urls.filter(
+              (u: unknown): u is string => typeof u === 'string' && u.startsWith('http')
+            )
+          : [];
+        if (urls.length === 0) throw new Error('Empty edge URLs');
+        return urls;
+      } finally {
+        window.clearTimeout(timer);
       }
-    } catch {}
-  }
+    })();
 
-  const edgeCall = (async (): Promise<string[]> => {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 3800);
-    try {
-      const res = await fetch(
-        `${getApiOrigin()}/api/stream?v=${encodeURIComponent(videoId)}`,
-        { signal: controller.signal }
-      );
-      if (!res.ok) throw new Error('Edge stream request failed');
-      const data = await res.json();
-      const urls = Array.isArray(data?.urls)
-        ? data.urls.filter(
-            (u: unknown): u is string => typeof u === 'string' && u.startsWith('http')
-          )
-        : [];
-      if (urls.length === 0) throw new Error('Empty edge URLs');
+    const mirrorCall = (async (): Promise<string[]> => {
+      const urls = await resolveYouTubeAudioStreams(videoId);
+      if (!urls || urls.length === 0) throw new Error('Empty mirror URLs');
       return urls;
+    })();
+
+    try {
+      const winner = await Promise.any([edgeCall, mirrorCall]);
+      if (winner.length > 0) {
+        ytStreamCache.set(videoId, winner);
+      }
+      return winner;
+    } catch {
+      return [];
     } finally {
-      window.clearTimeout(timer);
+      ytInFlight.delete(videoId);
     }
   })();
 
-  const mirrorCall = (async (): Promise<string[]> => {
-    const urls = await resolveYouTubeAudioStreams(videoId);
-    if (!urls || urls.length === 0) throw new Error('Empty mirror URLs');
-    return urls;
-  })();
-
-  try {
-    const winner = await Promise.any([edgeCall, mirrorCall]);
-    if (winner.length > 0) {
-      ytStreamCache.set(videoId, winner);
-    }
-    return winner;
-  } catch {
-    return [];
-  }
+  ytInFlight.set(videoId, task);
+  return task;
 }
 
 interface PlayerContextValue {
@@ -490,7 +501,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
           }
         }
-      }, 2400);
+      }, 2200);
 
       try {
         bridge.setVolume(isMutedRef.current ? 0 : volumeRef.current);
@@ -660,37 +671,14 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setIsLoadingAudio(true);
       setAudioError(null);
 
-      let vid = explicitVideoId || track.videoId;
-      let extraVids = ytFallbackVideoIdsRef.current;
-
-      if (!vid) {
-        const ytResolved = await resolvePlayableStream(track, audioQualityRef.current);
-        vid = ytResolved.youtubeVideoId;
-        extraVids = ytResolved.fallbackVideoIds || [];
-      }
+      const vid = explicitVideoId || track.videoId;
+      const extraVids = ytFallbackVideoIdsRef.current;
 
       if (!vid) {
         setIsLoadingAudio(false);
         setIsPlaying(false);
         setAudioError('Full official stream unavailable for this track yet');
         return;
-      }
-
-      const bridge = getNativeBridge();
-      if (bridge) {
-        const ytStreams = await resolveFastAndEdgeYouTubeStreams(vid);
-        if (ytStreams.length > 0) {
-          const allCandidates = buildNativeYtCandidates(ytStreams);
-          startNativeTrack(
-            bridge,
-            { ...track, videoId: vid },
-            allCandidates[0],
-            allCandidates.slice(1)
-          );
-          consecutiveSkipCountRef.current = 0;
-          recordRecentlyPlayed({ ...track, videoId: vid, needsResolve: false });
-          return;
-        }
       }
 
       ytFallbackVideoIdsRef.current = extraVids;
@@ -711,7 +699,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setAudioError('Could not start stream for this track');
       }
     },
-    [haltAllOtherEnginesExcept, recordRecentlyPlayed, startNativeTrack]
+    [haltAllOtherEnginesExcept, recordRecentlyPlayed]
   );
 
   const getTrackUrlForQuality = useCallback(
@@ -1203,7 +1191,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setIsLoadingAudio(false);
       setAudioError(null);
       audio.playbackRate = playbackSpeedRef.current;
-      backgroundAudioKeepAlive.start();
       if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
         try {
           navigator.mediaSession.playbackState = 'playing';
@@ -1218,20 +1205,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       audio.volume = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
     };
     const handlePause = () => {
-      if (
-        !userPausedRef.current &&
-        activeEngineRef.current === 'audio' &&
-        audio.src &&
-        typeof document !== 'undefined' &&
-        document.hidden
-      ) {
-        window.setTimeout(() => {
-          if (!userPausedRef.current && activeEngineRef.current === 'audio' && audio.paused && audio.src) {
-            void audio.play().catch(() => {});
-          }
-        }, 120);
-        return;
-      }
       setIsPlaying(false);
       if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
         try {
@@ -1292,6 +1265,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     return () => {
       clearAudioStallTimer();
+      backgroundAudioKeepAlive.stop();
       audio.pause();
       audio.src = '';
       if (audio.parentNode) {
@@ -1341,17 +1315,15 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           setIsPlaying(true);
           setIsLoadingAudio(false);
           setAudioError(null);
-          backgroundAudioKeepAlive.start();
+          if (typeof document !== 'undefined' && document.hidden) {
+            backgroundAudioKeepAlive.start();
+          }
           syncMediaSessionPosition(
             youtubeIframeController.getCurrentTime(),
             youtubeIframeController.getDuration() || durationRef.current,
             true
           );
         } else if (status === 'paused') {
-          if (!userPausedRef.current && typeof document !== 'undefined' && document.hidden) {
-            youtubeIframeController.ensurePlayingIfActive();
-            return;
-          }
           setIsPlaying(false);
           setIsLoadingAudio(false);
           backgroundAudioKeepAlive.stop();
@@ -1454,7 +1426,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
             void fallbackToYoutubeIframe(currentTrack, currentTrack.videoId);
           }
-        }, 2000);
+        }, 1800);
       }
       return () => {
         cancelled = true;
@@ -1490,17 +1462,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const resolved = await getTrackUrlForQuality(currentTrack, audioQualityRef.current);
       if (cancelled) return;
 
-      if (nativeBridge && !resolved.url && resolved.youtubeVideoId) {
-        const ytStreams = await resolveFastAndEdgeYouTubeStreams(resolved.youtubeVideoId);
-        if (cancelled) return;
-        if (ytStreams.length > 0) {
-          const mergedYt = buildNativeYtCandidates(ytStreams);
-          resolved.playbackMode = 'audio';
-          resolved.url = mergedYt[0];
-          resolved.fallbackUrls = mergedYt.slice(1);
-        }
-      }
-
       const useYoutubeIframe =
         !nativeBridge &&
         (resolved.playbackMode === 'youtube_iframe' || (!resolved.url && Boolean(resolved.youtubeVideoId)));
@@ -1534,7 +1495,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             playbackRate: playbackSpeedRef.current,
           });
           if (!cancelled) {
-            backgroundAudioKeepAlive.start();
+            if (typeof document !== 'undefined' && document.hidden) {
+              backgroundAudioKeepAlive.start();
+            }
             consecutiveSkipCountRef.current = 0;
             recordRecentlyPlayed(hydratedTrack);
             void prefetchUpcomingTrack();
@@ -1660,7 +1623,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
             void fallbackToYoutubeIframe(hydratedTrack, resolved.youtubeVideoId);
           }
-        }, 2000);
+        }, 1800);
       }
 
       try {
@@ -2322,6 +2285,17 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [togglePlayPause]);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePageHide = () => {
+      stopPlayback();
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [stopPlayback]);
+
+  useEffect(() => {
     if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
       try {
         navigator.mediaSession.playbackState = !currentTrack
@@ -2331,7 +2305,8 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           : 'paused';
       } catch {}
     }
-    if (currentTrack && isPlaying) {
+    const isHidden = typeof document !== 'undefined' && document.hidden;
+    if (currentTrack && isPlaying && isHidden && activeEngineRef.current !== 'native_android') {
       backgroundAudioKeepAlive.start();
     } else {
       backgroundAudioKeepAlive.stop();
@@ -2361,7 +2336,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } else if (activeEngineRef.current === 'youtube_iframe') {
         haltAllOtherEnginesExcept('youtube_iframe');
         youtubeIframeController.play();
-        backgroundAudioKeepAlive.start();
+        if (typeof document !== 'undefined' && document.hidden) {
+          backgroundAudioKeepAlive.start();
+        }
         setIsPlaying(true);
       } else if (audioRef.current) {
         haltAllOtherEnginesExcept('audio');
@@ -2441,45 +2418,21 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   useEffect(() => {
     if (typeof document === 'undefined') return;
     let resumeCheckTimer: number | null = null;
-    let bgGuardInterval: number | null = null;
-
-    const clearBgGuard = () => {
-      if (bgGuardInterval !== null) {
-        window.clearInterval(bgGuardInterval);
-        bgGuardInterval = null;
-      }
-    };
 
     const handleVisibilityChange = () => {
       if (!currentTrackRef.current) {
-        clearBgGuard();
         backgroundAudioKeepAlive.stop();
         return;
       }
 
       if (activeEngineRef.current === 'native_android') {
-        clearBgGuard();
+        backgroundAudioKeepAlive.stop();
         return;
       }
 
       if (document.hidden) {
-        if (!userPausedRef.current) {
+        if (!userPausedRef.current && isPlayingRef.current) {
           backgroundAudioKeepAlive.start();
-          clearBgGuard();
-          bgGuardInterval = window.setInterval(() => {
-            if (userPausedRef.current || !currentTrackRef.current) {
-              clearBgGuard();
-              return;
-            }
-            if (activeEngineRef.current === 'audio' && audioRef.current) {
-              if (audioRef.current.paused && audioRef.current.src) {
-                void audioRef.current.play().catch(() => {});
-              }
-            } else if (activeEngineRef.current === 'youtube_iframe') {
-              youtubeIframeController.ensurePlayingIfActive();
-            }
-          }, 300);
-
           if (activeEngineRef.current === 'audio' && audioRef.current && audioRef.current.paused && audioRef.current.src) {
             void audioRef.current.play().catch(() => {});
           } else if (activeEngineRef.current === 'youtube_iframe') {
@@ -2492,14 +2445,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }, 200);
           }
         } else {
-          clearBgGuard();
           backgroundAudioKeepAlive.stop();
         }
       } else {
-        clearBgGuard();
-        if (userPausedRef.current) {
-          backgroundAudioKeepAlive.stop();
-        }
+        backgroundAudioKeepAlive.stop();
 
         const liveTime =
           activeEngineRef.current === 'youtube_iframe'
@@ -2523,7 +2472,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
         try {
-          navigator.mediaSession.playbackState = !userPausedRef.current ? 'playing' : 'paused';
+          navigator.mediaSession.playbackState = isPlayingRef.current ? 'playing' : 'paused';
         } catch {}
       }
     };
@@ -2531,7 +2480,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      clearBgGuard();
       if (resumeCheckTimer !== null) window.clearTimeout(resumeCheckTimer);
     };
   }, [syncMediaSessionPosition]);
