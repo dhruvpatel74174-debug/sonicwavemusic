@@ -96,7 +96,6 @@ async function searchMusicTracksServerSide(rawQuery: string, limit = 12): Promis
   const cleanQ = rawQuery.trim();
   if (!cleanQ) return [];
 
-  // 1. Primary: YouTube InnerTube WEB Search API (works reliably from Cloudflare Edge)
   try {
     const ytRes = await fetchWithTimeout(
       'https://www.youtube.com/youtubei/v1/search?prettyPrint=false',
@@ -170,7 +169,6 @@ async function searchMusicTracksServerSide(rawQuery: string, limit = 12): Promis
     }
   } catch {}
 
-  // 2. Fallback: HTML Search with YouTube SOCS consent cookie bypass
   try {
     const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(
       cleanQ
@@ -257,6 +255,7 @@ async function resolveSaavnUrlsServerSide(query: string): Promise<string[]> {
   const endpoints = [
     `https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(cleanQ)}&limit=6&page=1`,
     `https://saavn.dev/api/search/songs?query=${encodeURIComponent(cleanQ)}&limit=6&page=1`,
+    `https://jiosaavn-api-privatecvc2.vercel.app/search/songs?query=${encodeURIComponent(cleanQ)}&limit=6&page=1`,
   ];
 
   for (const url of endpoints) {
@@ -281,8 +280,106 @@ async function resolveSaavnUrlsServerSide(query: string): Promise<string[]> {
   return [];
 }
 
+async function extractDirectInnertubeAudio(videoId: string): Promise<string[]> {
+  const clients = [
+    {
+      clientName: 'ANDROID_VR',
+      clientVersion: '1.60.19',
+      deviceMake: 'Oculus',
+      deviceModel: 'Quest 3',
+      osName: 'Android',
+      osVersion: '12L',
+      androidSdkVersion: 32,
+      userAgent:
+        'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+    },
+    {
+      clientName: 'IOS',
+      clientVersion: '19.29.1',
+      deviceMake: 'Apple',
+      deviceModel: 'iPhone16,2',
+      osName: 'iPhone',
+      osVersion: '17.5.1.21F90',
+      userAgent:
+        'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)',
+    },
+  ];
+
+  for (const c of clients) {
+    try {
+      const res = await fetchWithTimeout(
+        'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': c.userAgent,
+            'X-YouTube-Client-Name': c.clientName === 'IOS' ? '5' : '28',
+            'X-YouTube-Client-Version': c.clientVersion,
+          },
+          body: JSON.stringify({
+            videoId,
+            context: {
+              client: {
+                clientName: c.clientName,
+                clientVersion: c.clientVersion,
+                deviceMake: c.deviceMake,
+                deviceModel: c.deviceModel,
+                osName: c.osName,
+                osVersion: c.osVersion,
+                ...(c.androidSdkVersion ? { androidSdkVersion: c.androidSdkVersion } : {}),
+                hl: 'en',
+                gl: 'IN',
+              },
+            },
+            playbackContext: {
+              contentPlaybackContext: {
+                html5Preference: 'HTML5_PREF_WANTS',
+              },
+            },
+            contentCheckOk: true,
+            racyCheckOk: true,
+          }),
+        },
+        4500
+      );
+
+      if (!res.ok) continue;
+      const data: any = await res.json();
+      const formats = [
+        ...(Array.isArray(data?.streamingData?.adaptiveFormats)
+          ? data.streamingData.adaptiveFormats
+          : []),
+        ...(Array.isArray(data?.streamingData?.formats) ? data.streamingData.formats : []),
+      ];
+
+      const audioFormats = formats
+        .filter((f: any) => String(f?.mimeType || '').startsWith('audio/') && typeof f?.url === 'string')
+        .sort((a: any, b: any) => {
+          const aM4a = String(a?.mimeType || '').includes('mp4') ? 1 : 0;
+          const bM4a = String(b?.mimeType || '').includes('mp4') ? 1 : 0;
+          if (aM4a !== bM4a) return bM4a - aM4a;
+          return Number(b?.bitrate || 0) - Number(a?.bitrate || 0);
+        });
+
+      const directUrls = audioFormats
+        .map((f: any) => String(f.url))
+        .filter((u: string) => u.startsWith('https://'));
+
+      if (directUrls.length > 0) {
+        return directUrls.slice(0, 3);
+      }
+    } catch {}
+  }
+
+  return [];
+}
+
 async function resolveYouTubeAudioServerSide(videoId: string): Promise<string[]> {
   if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return [];
+
+  const direct = await extractDirectInnertubeAudio(videoId);
+  if (direct.length > 0) return direct;
 
   const mirrors = [
     `https://pipedapi.kavin.rocks/streams/${videoId}`,
@@ -326,6 +423,36 @@ export const onRequest: PagesFunction = async (context) => {
   const searchQuery = url.searchParams.get('search');
   const saavnQuery = url.searchParams.get('saavn');
   const videoId = url.searchParams.get('v');
+  const proxyUrl = url.searchParams.get('proxy');
+
+  if (proxyUrl && proxyUrl.startsWith('https://')) {
+    try {
+      const rangeHeader = context.request.headers.get('Range');
+      const upstreamHeaders: Record<string, string> = {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+      };
+      if (rangeHeader) {
+        upstreamHeaders['Range'] = rangeHeader;
+      }
+      const upstream = await fetch(proxyUrl, { headers: upstreamHeaders });
+      const resHeaders = new Headers();
+      resHeaders.set('Access-Control-Allow-Origin', '*');
+      resHeaders.set('Content-Type', upstream.headers.get('Content-Type') || 'audio/mp4');
+      const contentLength = upstream.headers.get('Content-Length');
+      const contentRange = upstream.headers.get('Content-Range');
+      const acceptRanges = upstream.headers.get('Accept-Ranges');
+      if (contentLength) resHeaders.set('Content-Length', contentLength);
+      if (contentRange) resHeaders.set('Content-Range', contentRange);
+      if (acceptRanges) resHeaders.set('Accept-Ranges', acceptRanges);
+      return new Response(upstream.body, {
+        status: upstream.status,
+        headers: resHeaders,
+      });
+    } catch {
+      return jsonResponse({ error: 'Proxy stream failed' }, 502);
+    }
+  }
 
   if (searchQuery) {
     const tracks = await searchMusicTracksServerSide(searchQuery, 12);
@@ -342,5 +469,5 @@ export const onRequest: PagesFunction = async (context) => {
     return jsonResponse({ urls });
   }
 
-  return jsonResponse({ error: 'Missing query parameter (search, saavn, or v)' }, 400);
+  return jsonResponse({ error: 'Missing query parameter' }, 400);
 };
