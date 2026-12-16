@@ -282,7 +282,7 @@ function buildMediaSessionArtwork(imageUrl?: string): MediaImage[] {
     typeof window !== 'undefined' ? `${window.location.origin}/icon-512.png` : '/icon-512.png';
   return [
     { src: fallbackIcon, sizes: '96x96', type: 'image/png' },
-    { src: fallbackIcon, sizes: '192x192', type: 'image/png' },
+    { src: fallbackIcon, sizes: '192x96', type: 'image/png' },
     { src: fallbackIcon, sizes: '512x512', type: 'image/png' },
   ];
 }
@@ -690,7 +690,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           muted: isMutedRef.current,
           playbackRate: playbackSpeedRef.current,
         });
-        backgroundAudioKeepAlive.start();
+        if (typeof document !== 'undefined' && document.hidden) {
+          backgroundAudioKeepAlive.start();
+        }
         consecutiveSkipCountRef.current = 0;
         recordRecentlyPlayed({ ...track, videoId: vid, needsResolve: false });
       } catch {
@@ -2306,7 +2308,12 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } catch {}
     }
     const isHidden = typeof document !== 'undefined' && document.hidden;
-    if (currentTrack && isPlaying && isHidden && activeEngineRef.current !== 'native_android') {
+    if (
+      currentTrack &&
+      isPlaying &&
+      isHidden &&
+      activeEngineRef.current === 'youtube_iframe'
+    ) {
       backgroundAudioKeepAlive.start();
     } else {
       backgroundAudioKeepAlive.stop();
@@ -2431,19 +2438,15 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       if (document.hidden) {
-        if (!userPausedRef.current && isPlayingRef.current) {
+        if (!userPausedRef.current && isPlayingRef.current && activeEngineRef.current === 'youtube_iframe') {
           backgroundAudioKeepAlive.start();
-          if (activeEngineRef.current === 'audio' && audioRef.current && audioRef.current.paused && audioRef.current.src) {
-            void audioRef.current.play().catch(() => {});
-          } else if (activeEngineRef.current === 'youtube_iframe') {
-            youtubeIframeController.ensurePlayingIfActive();
-            if (resumeCheckTimer !== null) window.clearTimeout(resumeCheckTimer);
-            resumeCheckTimer = window.setTimeout(() => {
-              if (!userPausedRef.current && activeEngineRef.current === 'youtube_iframe') {
-                youtubeIframeController.ensurePlayingIfActive();
-              }
-            }, 200);
-          }
+          youtubeIframeController.ensurePlayingIfActive();
+          if (resumeCheckTimer !== null) window.clearTimeout(resumeCheckTimer);
+          resumeCheckTimer = window.setTimeout(() => {
+            if (!userPausedRef.current && activeEngineRef.current === 'youtube_iframe') {
+              youtubeIframeController.ensurePlayingIfActive();
+            }
+          }, 200);
         } else {
           backgroundAudioKeepAlive.stop();
         }
