@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  KeyRound,
   Languages,
   LogOut,
   Search,
@@ -54,6 +55,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
     savedGuestIds,
     createAndLoginGuest,
     switchGuest,
+    exportGuestBackupCode,
+    restoreGuestAccount,
     signOutToWelcome,
     permanentlyDeleteActiveGuest,
     setShowLanguageModal,
@@ -62,6 +65,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
+  const [copiedBackup, setCopiedBackup] = useState(false);
+  const [restoreModalOpen, setRestoreModalOpen] = useState(false);
+  const [restoreInput, setRestoreInput] = useState('');
+  const [isRestoring, setIsRestoring] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -135,6 +142,36 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       window.setTimeout(() => setCopiedId(false), 2000);
     } catch {
       showToast(`Active ID: ${guest.guestId}`);
+    }
+  };
+
+  const handleCopyBackupCode = async () => {
+    const code = exportGuestBackupCode();
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedBackup(true);
+      showToast('Backup Code copied! Save it to restore playlists anytime');
+      window.setTimeout(() => setCopiedBackup(false), 2400);
+    } catch {
+      showToast('Could not copy backup code');
+    }
+  };
+
+  const handleRestoreSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsRestoring(true);
+    try {
+      const res = await restoreGuestAccount(restoreInput);
+      showToast(res.message);
+      if (res.ok) {
+        stopPlayback();
+        setRestoreInput('');
+        setRestoreModalOpen(false);
+        setDropdownOpen(false);
+      }
+    } finally {
+      setIsRestoring(false);
     }
   };
 
@@ -343,7 +380,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                       ) : (
                         <>
                           <Copy size={12} />
-                          <span>Copy Guest ID</span>
+                          <span>Copy ID</span>
                         </>
                       )}
                     </button>
@@ -353,6 +390,28 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     {guest.likedSongs.length} liked · {guest.playlists.length} playlists ·{' '}
                     {guest.languages.length > 0 ? guest.languages.slice(0, 3).join(', ') : 'All languages'}
                   </p>
+
+                  <div className="mt-2.5 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyBackupCode()}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1DB954]/15 hover:bg-[#1DB954]/25 border border-[#1DB954]/30 text-[11px] font-semibold text-[#1DB954] transition-colors cursor-pointer"
+                    >
+                      {copiedBackup ? <Check size={12} /> : <Copy size={12} />}
+                      <span>{copiedBackup ? 'Backup Copied!' : 'Copy Backup Code'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDropdownOpen(false);
+                        setRestoreModalOpen(true);
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-[11px] font-semibold text-white transition-colors cursor-pointer"
+                    >
+                      <KeyRound size={12} className="text-[#1DB954]" />
+                      <span>Restore Old ID</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="py-1.5 border-b border-white/10">
@@ -389,7 +448,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     </div>
                   ) : (
                     <p className="px-4 py-1.5 text-[11px] text-[#8A8A8A]">
-                      No other Guest profiles yet. Create another below.
+                      No other Guest profiles yet. Create or restore below.
                     </p>
                   )}
                 </div>
@@ -456,6 +515,65 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           </div>
         </div>
       </header>
+
+      {restoreModalOpen && (
+        <div
+          className="fixed inset-0 z-[90] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleRestoreSubmit}
+            className="w-full max-w-md bg-[#181818] border border-white/12 rounded-2xl p-6 shadow-2xl"
+          >
+            <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-full bg-[#1DB954]/15 border border-[#1DB954]/30 flex items-center justify-center text-[#1DB954]">
+                  <KeyRound size={18} />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-white">Restore Old Guest ID</h2>
+                  <p className="text-[11px] text-[#B3B3B3]">
+                    Enter your Guest ID (e.g. Guest_#9095E2) or Backup Code
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRestoreModalOpen(false)}
+                className="p-1.5 text-[#B3B3B3] hover:text-white cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <textarea
+              rows={3}
+              value={restoreInput}
+              onChange={(e) => setRestoreInput(e.target.value)}
+              placeholder="Paste Guest_#9095E2 or SWB1_... backup code here"
+              className="w-full rounded-xl bg-[#242424] border border-white/15 focus:border-[#1DB954] px-3.5 py-2.5 text-xs font-mono text-white placeholder-[#8A8A8A] focus:outline-none mb-4"
+            />
+
+            <div className="flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setRestoreModalOpen(false)}
+                className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isRestoring || !restoreInput.trim()}
+                className="px-5 py-2 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-xs font-bold text-black cursor-pointer disabled:opacity-50"
+              >
+                {isRestoring ? 'Restoring...' : 'Restore Account'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {deleteConfirmOpen && (
         <div
