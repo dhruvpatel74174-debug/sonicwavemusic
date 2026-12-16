@@ -41,6 +41,8 @@ interface GuestContextValue {
   setShowLanguageModal: (open: boolean) => void;
   createAndLoginGuest: () => void;
   switchGuest: (guestId: string) => void;
+  exportGuestBackupCode: () => string;
+  restoreGuestAccount: (input: string) => Promise<{ ok: boolean; message: string }>;
   signOutToWelcome: () => void;
   permanentlyDeleteActiveGuest: () => Promise<void>;
   deleteSavedGuest: (guestId: string) => Promise<void>;
@@ -81,6 +83,24 @@ function sanitizeFilename(input: string): string {
     .slice(0, 80);
 }
 
+function encodeUtf8Base64(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+function decodeUtf8Base64(b64: string): string {
+  const bin = atob(b64.trim());
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 export const GuestProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const initialActiveId = getActiveGuestId();
   const initialSyncGuest = initialActiveId ? loadGuestDataSync(initialActiveId) : null;
@@ -96,10 +116,8 @@ export const GuestProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return !initialSyncGuest.onboardingCompleted;
   });
 
-  // In-memory cache of blob URLs for uploaded local MP3s and offline downloaded tracks
-  const [blobUrlCache] = useState<Map<string, string>>(() => new Map());
+  const [blobUrlCache] = useState>(() => new Map());
 
-  // Debounced + requestIdleCallback encrypted storage persistence (prevents main-thread AES-GCM lag on shuffle/reorder/play)
   const pendingSaveDataRef = useRef<GuestUserData | null>(null);
   const saveDebounceTimerRef = useRef<number | null>(null);
   const saveIdleHandleRef = useRef<number | null>(null);
@@ -160,7 +178,6 @@ export const GuestProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [flushPendingEncryptedSave]);
 
-  // Decrypt & verify active AES-GCM Guest profile on startup
   useEffect(() => {
     const activeId = getActiveGuestId();
     if (!activeId) {
@@ -197,7 +214,6 @@ export const GuestProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [scheduleEncryptedSave]
   );
 
-  // O(1) lookup sets for liked & downloaded tracks so large lists stay 60fps
   const likedIdSet = useMemo(
     () => new Set((guest?.likedSongs || []).map((t) => t.id)),
     [guest?.likedSongs]
@@ -235,6 +251,128 @@ export const GuestProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       });
   }, []);
 
+  const exportGuestBackupCode = useCallback((): string => {
+    if (!guest) return '';
+    const portablePayload = {
+      v: 1,
+      guestId: guest.guestId,
+      languages: guest.languages,
+      onboardingCompleted: true,
+      likedSongs: guest.likedSongs.slice(0, 200),
+      playlists: guest.playlists.slice(0, 40),
+      followedArtists: guest.followedArtists.slice(0, 100),
+      recentlyPlayed: guest.recentlyPlayed.slice(0, 30),
+    };
+    return `SWB1_${encodeUtf8Base64(JSON.stringify(portablePayload))}`;
+  }, [guest]);
+
+  const restoreGuestAccount = useCallback(
+    async (rawInput: string): Promise<{ ok: boolean; message: string }> => {
+      const cleaned = rawInput.trim();
+      if (!cleaned) {
+        return { ok: false, message: 'Enter your old Guest ID (e.g. Guest_#9095E2) or Backup Code.' };
+      }
+
+      // Case 1: Full portable backup code (`SWB1_...`)
+      if (cleaned.startsWith('SWB1_')) {
+        try {
+          const decoded = JSON.parse(decodeUtf8Base64(cleaned.slice(5)));
+          const targetId =
+            typeof decoded?.guestId === 'string' && /^Guest_#[A-Za-z0-9]{4,12}$/i.test(decoded.guestId)
+              ? decoded.guestId
+              : generateGuestId();
+          const base = createEmptyGuestData(targetId);
+          const restored: GuestUserData = {
+            ...base,
+            guestId: targetId,
+            languages: Array.isArray(decoded?.languages) ? decoded.languages : [],
+            onboardingCompleted: true,
+            likedSongs: Array.isArray(decoded?.likedSongs) ? decoded.likedSongs : [],
+            playlists: Array.isArray(decoded?.playlists) ? decoded.playlists : [],
+            followedArtists: Array.isArray(decoded?.followedArtists) ? decoded.followedArtists : [],
+            recentlyPlayed: Array.isArray(decoded?.recentlyPlayed) ? decoded.recentlyPlayed : [],
+          };
+          setActiveGuestId(targetId);
+          setGuest(restored);
+          await saveGuestDataSecure(restored);
+          setGuestRegistry(getGuestRegistry());
+          setShowLanguageModal(false);
+          return {
+            ok: true,
+            message: `Restored ${targetId} (${restored.likedSongs.length} liked, ${restored.playlists.length} playlists)`,
+          };
+        } catch {
+          return { ok: false, message: 'Invalid backup code. Please copy the full SWB1_ code.' };
+        }
+      }
+
+      // Case 2: Old Guest ID (`Guest_#9095E2` or `#9095E2` or `9095E2`)
+      let normalizedId = cleaned;
+      if (/^#?[0-9a-fA-F]{6}$/.test(cleaned)) {
+        normalizedId = `Guest_#${cleaned.replace(/^#/, '').toUpperCase()}`;
+      } else if (/^guest_#?[0-9a-zA-Z]{4,12}$/i.test(cleaned)) {
+        const suffix = cleaned.replace(/^guest_#?/i, '').toUpperCase();
+        normalizedId = `Guest_#${suffix}`;
+      }
+
+      if (!/^Guest_#[0-9A-Z]{4,12}$/.test(normalizedId)) {
+        return {
+          ok: false,
+          message: 'Enter a valid Guest ID like Guest_#9095E2 or a Backup Code.',
+        };
+      }
+
+      // Check if existing vault exists on device first
+      const existingSync = loadGuestDataSync(normalizedId);
+      if (existingSync) {
+        setActiveGuestId(normalizedId);
+        setGuest(existingSync);
+        setGuestRegistry(getGuestRegistry());
+        setShowLanguageModal(false);
+        return {
+          ok: true,
+          message: `Switched to ${normalizedId} (${existingSync.likedSongs.length} liked, ${existingSync.playlists.length} playlists)`,
+        };
+      }
+
+      try {
+        const { data } = await loadGuestDataSecure(normalizedId);
+        const hasExistingData =
+          data.likedSongs.length > 0 ||
+          data.playlists.length > 0 ||
+          data.followedArtists.length > 0;
+        const readyProfile: GuestUserData = {
+          ...data,
+          guestId: normalizedId,
+          onboardingCompleted: true,
+        };
+        setActiveGuestId(normalizedId);
+        setGuest(readyProfile);
+        await saveGuestDataSecure(readyProfile);
+        setGuestRegistry(getGuestRegistry());
+        setShowLanguageModal(false);
+        return {
+          ok: true,
+          message: hasExistingData
+            ? `Restored ${normalizedId} with all saved data!`
+            : `Activated ${normalizedId}! Paste a Backup Code anytime to import playlists.`,
+        };
+      } catch {
+        const fresh = { ...createEmptyGuestData(normalizedId), onboardingCompleted: true };
+        setActiveGuestId(normalizedId);
+        setGuest(fresh);
+        await saveGuestDataSecure(fresh);
+        setGuestRegistry(getGuestRegistry());
+        setShowLanguageModal(false);
+        return {
+          ok: true,
+          message: `Activated ${normalizedId}!`,
+        };
+      }
+    },
+    []
+  );
+
   const signOutToWelcome = useCallback(() => {
     setActiveGuestId(null);
     setGuest(null);
@@ -249,9 +387,7 @@ export const GuestProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (key.startsWith(prefix)) {
           try {
             URL.revokeObjectURL(url);
-          } catch {
-            // Ignore
-          }
+          } catch {}
           blobUrlCache.delete(key);
         }
       }
@@ -332,10 +468,6 @@ export const GuestProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [downloadingIds]
   );
 
-  /**
-   * Downloads the track as a real audio file (`SongName - Artist.mp3`) to the user's device
-   * AND persists the encrypted audio Blob + metadata in IndexedDB under the active Guest ID.
-   */
   const downloadTrackForOffline = useCallback(
     async (track: Track): Promise<{ ok: boolean; message: string }> => {
       if (!guest) return { ok: false, message: 'No active Guest session' };
@@ -385,12 +517,10 @@ export const GuestProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         if (!blob) throw new Error('Empty audio payload');
 
-        // 1. Save encrypted into IndexedDB under the active Guest ID for instant offline playback
         await saveLocalAudioBlob(guest.guestId, offlineKey, blob);
         const blobUrl = URL.createObjectURL(blob);
         blobUrlCache.set(`${guest.guestId}::${offlineKey}`, blobUrl);
 
-        // 2. Trigger real browser file download (`SongName - Artist.mp3`)
         const primaryArtist = track.artists[0]?.name || track.artistText || 'Unknown Artist';
         const fileName = `${sanitizeFilename(track.title)} - ${sanitizeFilename(primaryArtist)}.mp3`;
         const link = document.createElement('a');
@@ -401,7 +531,6 @@ export const GuestProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         link.click();
         document.body.removeChild(link);
 
-        // 3. Save metadata in Guest's Downloads (Offline) list
         const savedTrack: Track = {
           ...track,
           audioUrl: resolvedUrl || track.audioUrl,
@@ -708,15 +837,10 @@ export const GuestProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [guest, updateGuest]
   );
 
-  /**
-   * Resolves playable URL: prioritizes encrypted offline IndexedDB blobs for uploaded MP3s
-   * and downloaded songs so offline playback works seamlessly!
-   */
   const resolvePlayableAudioUrl = useCallback(
     async (track: Track): Promise<string> => {
       if (!guest) return track.audioUrl;
 
-      // 1. Local uploaded MP3
       if (track.isLocal && track.localFileKey) {
         const cacheKey = `${guest.guestId}::${track.localFileKey}`;
         const cached = blobUrlCache.get(cacheKey);
@@ -729,7 +853,6 @@ export const GuestProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return track.audioUrl;
       }
 
-      // 2. Offline downloaded song stored in IndexedDB
       const downloadedEntry = guest.downloadedTracks.find((t) => t.id === track.id);
       const offlineKey = track.offlineFileKey || downloadedEntry?.offlineFileKey;
       if (offlineKey) {
@@ -759,6 +882,8 @@ export const GuestProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setShowLanguageModal,
       createAndLoginGuest,
       switchGuest,
+      exportGuestBackupCode,
+      restoreGuestAccount,
       signOutToWelcome,
       permanentlyDeleteActiveGuest,
       deleteSavedGuest,
@@ -791,6 +916,8 @@ export const GuestProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       downloadingIds,
       createAndLoginGuest,
       switchGuest,
+      exportGuestBackupCode,
+      restoreGuestAccount,
       signOutToWelcome,
       permanentlyDeleteActiveGuest,
       deleteSavedGuest,
