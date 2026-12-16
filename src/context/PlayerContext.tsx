@@ -121,8 +121,13 @@ function buildNativeYtCandidates(ytStreams: string[]): string[] {
   );
 }
 
+const ytStreamCache = new Map<string, string[]>();
+
 async function resolveFastAndEdgeYouTubeStreams(videoId: string): Promise<string[]> {
   if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return [];
+
+  const cached = ytStreamCache.get(videoId);
+  if (cached && cached.length > 0) return cached;
 
   const bridge = getNativeBridge();
   if (bridge && typeof bridge.resolveYouTubeAudio === 'function') {
@@ -134,7 +139,11 @@ async function resolveFastAndEdgeYouTubeStreams(videoId: string): Promise<string
           const valid = parsed.filter(
             (u: unknown): u is string => typeof u === 'string' && u.startsWith('http')
           );
-          if (valid.length > 0) return valid.slice(0, 6);
+          if (valid.length > 0) {
+            const sliced = valid.slice(0, 6);
+            ytStreamCache.set(videoId, sliced);
+            return sliced;
+          }
         }
       }
     } catch {}
@@ -142,7 +151,7 @@ async function resolveFastAndEdgeYouTubeStreams(videoId: string): Promise<string
 
   const edgeCall = (async (): Promise<string[]> => {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 7000);
+    const timer = window.setTimeout(() => controller.abort(), 3800);
     try {
       const res = await fetch(
         `${getApiOrigin()}/api/stream?v=${encodeURIComponent(videoId)}`,
@@ -169,7 +178,11 @@ async function resolveFastAndEdgeYouTubeStreams(videoId: string): Promise<string
   })();
 
   try {
-    return await Promise.any([edgeCall, mirrorCall]);
+    const winner = await Promise.any([edgeCall, mirrorCall]);
+    if (winner.length > 0) {
+      ytStreamCache.set(videoId, winner);
+    }
+    return winner;
   } catch {
     return [];
   }
@@ -258,7 +271,7 @@ function buildMediaSessionArtwork(imageUrl?: string): MediaImage[] {
     typeof window !== 'undefined' ? `${window.location.origin}/icon-512.png` : '/icon-512.png';
   return [
     { src: fallbackIcon, sizes: '96x96', type: 'image/png' },
-    { src: fallbackIcon, sizes: '192x96', type: 'image/png' },
+    { src: fallbackIcon, sizes: '192x192', type: 'image/png' },
     { src: fallbackIcon, sizes: '512x512', type: 'image/png' },
   ];
 }
@@ -477,7 +490,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
           }
         }
-      }, 3000);
+      }, 2400);
 
       try {
         bridge.setVolume(isMutedRef.current ? 0 : volumeRef.current);
@@ -498,6 +511,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const startPlaybackImmediatelyOnTap = useCallback(
     (track: Track) => {
       silenceAllEnginesImmediately();
+      setIsLoadingAudio(true);
 
       const rawDirect =
         audioQualityRef.current === 'saver'
@@ -519,6 +533,13 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           }
           syncStartedTrackIdRef.current = track.id;
           startNativeTrack(bridge, track, primary, rawFallbacks);
+        } else if (track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId)) {
+          const cached = ytStreamCache.get(track.videoId);
+          if (cached && cached.length > 0) {
+            const allCandidates = buildNativeYtCandidates(cached);
+            syncStartedTrackIdRef.current = track.id;
+            startNativeTrack(bridge, track, allCandidates[0], allCandidates.slice(1));
+          }
         }
         return;
       }
@@ -799,12 +820,15 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const prefetchUpcomingTrack = useCallback(async () => {
-    if (getNativeBridge()) return;
     const nextCandidate = userQueueRef.current[0] || upNextRef.current[0];
     if (!nextCandidate || prefetchedTrackIdRef.current === nextCandidate.id) return;
     prefetchedTrackIdRef.current = nextCandidate.id;
 
     try {
+      if (nextCandidate.videoId && /^[a-zA-Z0-9_-]{11}$/.test(nextCandidate.videoId)) {
+        void resolveFastAndEdgeYouTubeStreams(nextCandidate.videoId);
+      }
+      if (getNativeBridge()) return;
       const resolved = await getTrackUrlForQuality(nextCandidate, audioQualityRef.current);
       if (resolved.playbackMode === 'audio' && resolved.url && prefetchAudioRef.current) {
         prefetchAudioRef.current.src = wrapWithEdgeStreamProxy(resolved.url);
@@ -996,6 +1020,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setIsPlaying(true);
         setIsLoadingAudio(false);
         setAudioError(null);
+        void prefetchUpcomingTrack();
       } else if (state === 'paused') {
         setIsPlaying(false);
         setIsLoadingAudio(false);
@@ -1121,6 +1146,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     clearNativeStallTimer,
     fallbackToYoutubeIframe,
     haltAllOtherEnginesExcept,
+    prefetchUpcomingTrack,
     startNativeTrack,
     startPlaybackImmediatelyOnTap,
   ]);
@@ -1406,6 +1432,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     if (alreadyStartedOnTap) {
       recordRecentlyPlayed(currentTrack);
+      void prefetchUpcomingTrack();
       if (activeEngineRef.current === 'audio' && audio && !currentTrack.isLocal) {
         audioStallTimerRef.current = window.setTimeout(() => {
           if (
@@ -1427,7 +1454,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
             void fallbackToYoutubeIframe(currentTrack, currentTrack.videoId);
           }
-        }, 2500);
+        }, 2000);
       }
       return () => {
         cancelled = true;
@@ -1455,6 +1482,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           setCurrentTrack((prev) => (prev && prev.id === hydratedTrack.id ? hydratedTrack : prev));
           startNativeTrack(nativeBridge, hydratedTrack, allCandidates[0], allCandidates.slice(1));
           recordRecentlyPlayed(hydratedTrack);
+          void prefetchUpcomingTrack();
           return;
         }
       }
@@ -1509,6 +1537,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             backgroundAudioKeepAlive.start();
             consecutiveSkipCountRef.current = 0;
             recordRecentlyPlayed(hydratedTrack);
+            void prefetchUpcomingTrack();
           }
         } catch {
           if (!cancelled) {
@@ -1591,6 +1620,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (nativeBridge && primaryNativeUrl.startsWith('http')) {
         startNativeTrack(nativeBridge, hydratedTrack, primaryNativeUrl, nativeFallbacks);
         recordRecentlyPlayed(hydratedTrack);
+        void prefetchUpcomingTrack();
         return;
       }
 
@@ -1630,13 +1660,14 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
             void fallbackToYoutubeIframe(hydratedTrack, resolved.youtubeVideoId);
           }
-        }, 2500);
+        }, 2000);
       }
 
       try {
         await audio.play();
         consecutiveSkipCountRef.current = 0;
         recordRecentlyPlayed(hydratedTrack);
+        void prefetchUpcomingTrack();
       } catch {
         clearAudioStallTimer();
         if (!cancelled && fallbackIdxRef.current < fallbackUrlsRef.current.length) {
@@ -1668,7 +1699,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         window.clearTimeout(skipTimer);
       }
     };
-  }, [currentTrack?.id, playNonce, haltAllOtherEnginesExcept, showToast, startNativeTrack]);
+  }, [currentTrack?.id, playNonce, haltAllOtherEnginesExcept, prefetchUpcomingTrack, showToast, startNativeTrack]);
 
   useEffect(() => {
     const effectiveVol = isMuted ? 0 : Math.min(1, Math.max(0, volume));
