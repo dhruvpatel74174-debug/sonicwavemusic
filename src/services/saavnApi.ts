@@ -304,6 +304,8 @@ const DERIVATIVE_KEYWORDS = [
   'shorts',
   'fan made',
   'ai cover',
+  '8-bit',
+  'music box',
 ];
 
 const PIPED_MIRRORS = [
@@ -690,6 +692,8 @@ const OFFICIAL_MUSIC_LABELS = [
   'satyam audios',
   'anand audio',
   'divo music',
+  'ed banger',
+  'justice',
 ];
 
 const STRICT_REJECT_YT_KEYWORDS = [
@@ -998,11 +1002,11 @@ export async function resolvePlayableStream(
   const cleanArtist = artistName.split(/[,&]/)[0]?.trim() || '';
   const fullQuery = `${searchTitle} ${cleanArtist}`.trim();
 
-  // 1. Fast parallel check: JioSaavn + Edge DES-ECB decryptor together (max 2.5s)
+  // 1. Fast parallel check: JioSaavn + Edge DES-ECB decryptor together
   try {
     const [saavnDirectRes, edgeSaavnRes] = await Promise.allSettled([
       fetchJsonWithTimeout(
-        `https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(fullQuery || searchTitle)}&limit=6&page=1`,
+        `https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(fullQuery || searchTitle)}&limit=8&page=1`,
         2200,
         false
       ),
@@ -1078,7 +1082,7 @@ export async function resolvePlayableStream(
     }
   } catch {}
 
-  // 2. YouTube / BGM / Phonk stream resolution (fast 1.8s check so track starts immediately)
+  // 2. YouTube / BGM / Phonk stream resolution
   let primaryVideoId =
     track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId) ? track.videoId : undefined;
   let fallbackVids: string[] = [];
@@ -1295,19 +1299,9 @@ export function rankSongsForQuery(
         score += isStrongTitleMatch || isStrongArtistMatch ? 120 : 65;
       }
       if (track.source === 'saavn' && track.qualityLabel === '320kbps') {
-        score += 65;
+        score += 110;
       } else if (track.source === 'youtube') {
         score += isStrongTitleMatch || isStrongArtistMatch ? 75 : 30;
-      }
-
-      // Prefer original ~40s-95s BGM/theme tracks over 2+ min extended/looped versions
-      if (
-        isStrongTitleMatch &&
-        /\b(hurricane|bgm|theme|ost|score|intro|outro)\b/i.test(queryLower) &&
-        track.duration > 30 &&
-        track.duration <= 95
-      ) {
-        score += 110;
       }
 
       if (isStrongTitleMatch || isStrongArtistMatch) {
@@ -1315,12 +1309,12 @@ export function rankSongsForQuery(
         else if (track.year === '2025') score += 38;
 
         const isSouthOrIndieArtist =
-          /\b(sai abhyankkar|anirudh|santhosh narayanan|gv prakash|g\.?v\.?\s*prakash|yuvan|thaman|devi sri prasad|sushin shyam|hesham abdul wahab|paal dabba|ar rahman|a\.?r\.?\s*rahman|shashwat sachdev)\b/i.test(
+          /\b(sai abhyankkar|anirudh|santhosh narayanan|gv prakash|g\.?v\.?\s*prakash|yuvan|thaman|devi sri prasad|sushin shyam|hesham abdul wahab|paal dabba|ar rahman|a\.?r\.?\s*rahman|shashwat sachdev|justice|tame impala|sza)\b/i.test(
             allArtistsNorm
           );
         if (
           isSouthOrIndieArtist &&
-          (track.year === '2026' || track.year === '2025' || track.itunesVerified || track.source === 'youtube')
+          (track.year === '2026' || track.year === '2025' || track.itunesVerified || track.source === 'youtube' || track.source === 'saavn')
         ) {
           score += 55;
         }
@@ -1331,10 +1325,10 @@ export function rankSongsForQuery(
           (kw) => titleLower.includes(kw) || albumLower.includes(kw)
         );
         if (isDerivative) {
-          score -= 260;
+          score -= 320;
         }
         if (track.language?.toLowerCase() === 'instrumental') {
-          score -= 180;
+          score -= 220;
         }
       }
 
