@@ -109,6 +109,15 @@ function toNativeStreamUrl(rawUrl: string): string {
   return rawUrl || '';
 }
 
+function buildNativeYtCandidates(ytStreams: string[]): string[] {
+  const proxied = ytStreams.map((u) =>
+    u.includes('googlevideo.com') ? wrapWithEdgeStreamProxy(u) : u
+  );
+  return [...ytStreams, ...proxied].filter(
+    (u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx
+  );
+}
+
 interface PlayerContextValue {
   currentTrack: Track | null;
   userQueue: Track[];
@@ -411,7 +420,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
           }
         }
-      }, 4500);
+      }, 3200);
 
       try {
         bridge.setVolume(isMutedRef.current ? 0 : volumeRef.current);
@@ -589,12 +598,17 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
-      // Try native NewPipeExtractor first inside APK so background/lockscreen works natively!
       const bridge = getNativeBridge();
       if (bridge) {
         const ytStreams = await resolveYouTubeAudioStreams(vid);
         if (ytStreams.length > 0) {
-          startNativeTrack(bridge, { ...track, videoId: vid }, ytStreams[0], ytStreams.slice(1));
+          const allCandidates = buildNativeYtCandidates(ytStreams);
+          startNativeTrack(
+            bridge,
+            { ...track, videoId: vid },
+            allCandidates[0],
+            allCandidates.slice(1)
+          );
           consecutiveSkipCountRef.current = 0;
           recordRecentlyPlayed({ ...track, videoId: vid, needsResolve: false });
           return;
@@ -1314,7 +1328,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
             void fallbackToYoutubeIframe(currentTrack, currentTrack.videoId);
           }
-        }, 3000);
+        }, 2500);
       }
       return () => {
         cancelled = true;
@@ -1323,23 +1337,41 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
 
     (async () => {
+      const nativeBridge = getNativeBridge();
+
+      // Fast-path for YouTube-sourced tracks in APK: resolve direct + edge-proxied audio immediately
+      if (nativeBridge && currentTrack.videoId && !currentTrack.audioUrl && !currentTrack.isLocal) {
+        const ytStreams = await resolveYouTubeAudioStreams(currentTrack.videoId);
+        if (cancelled) return;
+        if (ytStreams.length > 0) {
+          const allCandidates = buildNativeYtCandidates(ytStreams);
+          const hydratedTrack: Track = {
+            ...currentTrack,
+            audioUrl: allCandidates[0],
+            audioUrlHigh: allCandidates[0],
+            audioUrlSaver: allCandidates[0],
+            fallbackAudioUrls: allCandidates.slice(1),
+            qualityLabel: 'HQ Stream',
+            needsResolve: false,
+          };
+          setCurrentTrack((prev) => (prev && prev.id === hydratedTrack.id ? hydratedTrack : prev));
+          startNativeTrack(nativeBridge, hydratedTrack, allCandidates[0], allCandidates.slice(1));
+          recordRecentlyPlayed(hydratedTrack);
+          return;
+        }
+      }
+
       const resolved = await getTrackUrlForQuality(currentTrack, audioQualityRef.current);
       if (cancelled) return;
 
-      const nativeBridge = getNativeBridge();
-
-      // Always try NewPipeExtractor in APK when a YouTube videoId is resolved
       if (nativeBridge && !resolved.url && resolved.youtubeVideoId) {
-        let ytStreams = await resolveYouTubeAudioStreams(resolved.youtubeVideoId);
+        const ytStreams = await resolveYouTubeAudioStreams(resolved.youtubeVideoId);
         if (cancelled) return;
-        if (ytStreams.length === 0) {
-          ytStreams = await resolveYouTubeAudioStreams(resolved.youtubeVideoId);
-          if (cancelled) return;
-        }
         if (ytStreams.length > 0) {
+          const mergedYt = buildNativeYtCandidates(ytStreams);
           resolved.playbackMode = 'audio';
-          resolved.url = ytStreams[0];
-          resolved.fallbackUrls = ytStreams.slice(1);
+          resolved.url = mergedYt[0];
+          resolved.fallbackUrls = mergedYt.slice(1);
         }
       }
 
@@ -1500,7 +1532,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
             void fallbackToYoutubeIframe(hydratedTrack, resolved.youtubeVideoId);
           }
-        }, 3000);
+        }, 2500);
       }
 
       try {
