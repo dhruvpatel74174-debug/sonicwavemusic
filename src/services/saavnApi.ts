@@ -505,6 +505,27 @@ export async function searchYouTubeMusic(query: string): Promise<Track[]> {
 export async function resolveYouTubeAudioStreams(videoId: string): Promise<string[]> {
   if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return [];
 
+  // 1. Native Android NewPipeExtractor bridge (works on-device with mobile IP for 100% background ExoPlayer playback)
+  try {
+    const nativeBridge = (window as unknown as {
+      AndroidMediaBridge?: { resolveYouTubeAudio?: (vid: string) => string };
+    }).AndroidMediaBridge;
+    if (nativeBridge && typeof nativeBridge.resolveYouTubeAudio === 'function') {
+      const rawJson = nativeBridge.resolveYouTubeAudio(videoId);
+      if (rawJson && rawJson.startsWith('[')) {
+        const parsed = JSON.parse(rawJson);
+        if (Array.isArray(parsed)) {
+          const valid = parsed.filter(
+            (u: unknown): u is string => typeof u === 'string' && u.startsWith('http')
+          );
+          if (valid.length > 0) {
+            return valid.slice(0, 6);
+          }
+        }
+      }
+    }
+  } catch {}
+
   const allPiped = [
     ...PIPED_MIRRORS,
     'https://api.piped.private.coffee',
@@ -1082,7 +1103,7 @@ export async function resolvePlayableStream(
     }
   } catch {}
 
-  // 2. YouTube / BGM / Phonk stream resolution
+  // 2. YouTube / BGM / Phonk stream resolution (uses native NewPipeExtractor first)
   let primaryVideoId =
     track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId) ? track.videoId : undefined;
   let fallbackVids: string[] = [];
