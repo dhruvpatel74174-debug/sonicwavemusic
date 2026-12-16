@@ -56,6 +56,7 @@ interface NativeAndroidMediaBridge {
   setVolume: (volume: number) => void;
   setPlaybackSpeed: (speed: number) => void;
   stop: () => void;
+  resolveYouTubeAudio?: (videoId: string) => string;
 }
 
 declare global {
@@ -328,7 +329,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, []);
 
-  // Immediately stop EVERY playback engine on tap so old song never bleeds into new song
   const silenceAllEnginesImmediately = useCallback(() => {
     clearAudioStallTimer();
     clearNativeStallTimer();
@@ -431,7 +431,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const startPlaybackImmediatelyOnTap = useCallback(
     (track: Track) => {
-      // Stop any currently playing song immediately upon tap
       silenceAllEnginesImmediately();
 
       const rawDirect =
@@ -590,26 +589,16 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
-      // Sync track title & poster to native notification bar even when YouTube iframe plays
+      // Try native NewPipeExtractor first inside APK so background/lockscreen works natively!
       const bridge = getNativeBridge();
       if (bridge) {
-        try {
-          bridge.playStream(
-            'about:blank',
-            track.title,
-            track.artistText,
-            track.localizedSubtitle || track.album || 'SonicWave',
-            upgradeToHttpsUrl(track.image, true) || '',
-            track.duration || 0
-          );
-          window.setTimeout(() => {
-            if (activeEngineRef.current === 'youtube_iframe') {
-              try {
-                bridge.pause();
-              } catch {}
-            }
-          }, 120);
-        } catch {}
+        const ytStreams = await resolveYouTubeAudioStreams(vid);
+        if (ytStreams.length > 0) {
+          startNativeTrack(bridge, { ...track, videoId: vid }, ytStreams[0], ytStreams.slice(1));
+          consecutiveSkipCountRef.current = 0;
+          recordRecentlyPlayed({ ...track, videoId: vid, needsResolve: false });
+          return;
+        }
       }
 
       ytFallbackVideoIdsRef.current = extraVids;
@@ -621,6 +610,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           muted: isMutedRef.current,
           playbackRate: playbackSpeedRef.current,
         });
+        backgroundAudioKeepAlive.start();
         consecutiveSkipCountRef.current = 0;
         recordRecentlyPlayed({ ...track, videoId: vid, needsResolve: false });
       } catch {
@@ -629,7 +619,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setAudioError('Could not start stream for this track');
       }
     },
-    [haltAllOtherEnginesExcept, recordRecentlyPlayed]
+    [haltAllOtherEnginesExcept, recordRecentlyPlayed, startNativeTrack]
   );
 
   const getTrackUrlForQuality = useCallback(
@@ -885,7 +875,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [populateRelatedQueueInBackground, showToast, startPlaybackImmediatelyOnTap, triggerEndlessRadio]
   );
 
-  // Native Android MediaPlaybackService event listeners (APK only)
   useEffect(() => {
     window.__onNativeMediaState = (state, posSec, durSec) => {
       if (activeEngineRef.current !== 'native_android') return;
@@ -1213,15 +1202,17 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           setIsPlaying(true);
           setIsLoadingAudio(false);
           setAudioError(null);
-          if (typeof document !== 'undefined' && document.hidden) {
-            backgroundAudioKeepAlive.start();
-          }
+          backgroundAudioKeepAlive.start();
           syncMediaSessionPosition(
             youtubeIframeController.getCurrentTime(),
             youtubeIframeController.getDuration() || durationRef.current,
             true
           );
         } else if (status === 'paused') {
+          if (!userPausedRef.current && typeof document !== 'undefined' && document.hidden) {
+            youtubeIframeController.ensurePlayingIfActive();
+            return;
+          }
           setIsPlaying(false);
           setIsLoadingAudio(false);
           backgroundAudioKeepAlive.stop();
@@ -1337,9 +1328,14 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       const nativeBridge = getNativeBridge();
 
+      // Always try NewPipeExtractor in APK when a YouTube videoId is resolved
       if (nativeBridge && !resolved.url && resolved.youtubeVideoId) {
-        const ytStreams = await resolveYouTubeAudioStreams(resolved.youtubeVideoId);
+        let ytStreams = await resolveYouTubeAudioStreams(resolved.youtubeVideoId);
         if (cancelled) return;
+        if (ytStreams.length === 0) {
+          ytStreams = await resolveYouTubeAudioStreams(resolved.youtubeVideoId);
+          if (cancelled) return;
+        }
         if (ytStreams.length > 0) {
           resolved.playbackMode = 'audio';
           resolved.url = ytStreams[0];
@@ -1380,6 +1376,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             playbackRate: playbackSpeedRef.current,
           });
           if (!cancelled) {
+            backgroundAudioKeepAlive.start();
             consecutiveSkipCountRef.current = 0;
             recordRecentlyPlayed(hydratedTrack);
           }
@@ -1461,14 +1458,12 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setCurrentTrack((prev) => (prev && prev.id === hydratedTrack.id ? hydratedTrack : prev));
       }
 
-      // === NATIVE ANDROID APK ENGINE (ExoPlayer) ===
       if (nativeBridge && primaryNativeUrl.startsWith('http')) {
         startNativeTrack(nativeBridge, hydratedTrack, primaryNativeUrl, nativeFallbacks);
         recordRecentlyPlayed(hydratedTrack);
         return;
       }
 
-      // === WEB BROWSER (CHROME & iOS SAFARI) ENGINE ===
       if (!audio) return;
       haltAllOtherEnginesExcept('audio');
       activeEngineRef.current = 'audio';
@@ -2175,8 +2170,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           : 'paused';
       } catch {}
     }
-    const isHidden = typeof document !== 'undefined' && document.hidden;
-    if (currentTrack && isPlaying && activeEngineRef.current === 'youtube_iframe' && isHidden) {
+    if (currentTrack && isPlaying && activeEngineRef.current === 'youtube_iframe') {
       backgroundAudioKeepAlive.start();
     } else {
       backgroundAudioKeepAlive.stop();
@@ -2206,9 +2200,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } else if (activeEngineRef.current === 'youtube_iframe') {
         haltAllOtherEnginesExcept('youtube_iframe');
         youtubeIframeController.play();
-        if (typeof document !== 'undefined' && document.hidden) {
-          backgroundAudioKeepAlive.start();
-        }
+        backgroundAudioKeepAlive.start();
         setIsPlaying(true);
       } else if (audioRef.current) {
         haltAllOtherEnginesExcept('audio');
@@ -2304,11 +2296,12 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           if (audioRef.current.paused && audioRef.current.src) {
             void audioRef.current.play().catch(() => {});
           }
-        } else if (isPlayingRef.current && activeEngineRef.current === 'youtube_iframe') {
+        } else if (!userPausedRef.current && activeEngineRef.current === 'youtube_iframe') {
           backgroundAudioKeepAlive.start();
+          youtubeIframeController.ensurePlayingIfActive();
           if (resumeCheckTimer !== null) window.clearTimeout(resumeCheckTimer);
           resumeCheckTimer = window.setTimeout(() => {
-            if (isPlayingRef.current && activeEngineRef.current === 'youtube_iframe') {
+            if (!userPausedRef.current && activeEngineRef.current === 'youtube_iframe') {
               youtubeIframeController.ensurePlayingIfActive();
             }
           }, 200);
@@ -2316,7 +2309,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           backgroundAudioKeepAlive.stop();
         }
       } else {
-        backgroundAudioKeepAlive.stop();
+        if (activeEngineRef.current !== 'youtube_iframe' || userPausedRef.current) {
+          backgroundAudioKeepAlive.stop();
+        }
 
         const liveTime =
           activeEngineRef.current === 'youtube_iframe'
