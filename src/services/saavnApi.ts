@@ -505,7 +505,6 @@ export async function searchYouTubeMusic(query: string): Promise<Track[]> {
 export async function resolveYouTubeAudioStreams(videoId: string): Promise<string[]> {
   if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return [];
 
-  // 1. Native Android NewPipeExtractor bridge (works on-device with mobile IP for 100% background ExoPlayer playback)
   try {
     const nativeBridge = (window as unknown as {
       AndroidMediaBridge?: { resolveYouTubeAudio?: (vid: string) => string };
@@ -1023,7 +1022,6 @@ export async function resolvePlayableStream(
   const cleanArtist = artistName.split(/[,&]/)[0]?.trim() || '';
   const fullQuery = `${searchTitle} ${cleanArtist}`.trim();
 
-  // 1. Fast parallel check: JioSaavn + Edge DES-ECB decryptor together
   try {
     const [saavnDirectRes, edgeSaavnRes] = await Promise.allSettled([
       fetchJsonWithTimeout(
@@ -1103,7 +1101,6 @@ export async function resolvePlayableStream(
     }
   } catch {}
 
-  // 2. YouTube / BGM / Phonk stream resolution (uses native NewPipeExtractor first)
   let primaryVideoId =
     track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId) ? track.videoId : undefined;
   let fallbackVids: string[] = [];
