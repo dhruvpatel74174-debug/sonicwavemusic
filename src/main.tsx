@@ -36,11 +36,11 @@ window.addEventListener('unhandledrejection', (event) => {
 
 class RootErrorBoundary extends React.Component<
   { children: React.ReactNode },
-  { error: Error | null }
+  { error: Error | null; componentStack: string }
 > {
   constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = { error: null };
+    this.state = { error: null, componentStack: '' };
   }
 
   static getDerivedStateFromError(error: Error) {
@@ -48,7 +48,7 @@ class RootErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
-    showFatalOverlay(error.message, `${error.stack || ''}\n${info.componentStack || ''}`);
+    this.setState({ componentStack: info.componentStack || '' });
   }
 
   render() {
@@ -63,9 +63,10 @@ class RootErrorBoundary extends React.Component<
             fontFamily: 'monospace',
             fontSize: '12px',
             whiteSpace: 'pre-wrap',
+            wordBreak: 'break-word',
           }}
         >
-          {`SonicWave Render Crash:\n${this.state.error.message}\n\n${this.state.error.stack || ''}`}
+          {`SonicWave Render Crash:\n${this.state.error.message}\n\nComponent Tree:\n${this.state.componentStack}\n\nStack:\n${this.state.error.stack || ''}`}
         </div>
       );
     }
