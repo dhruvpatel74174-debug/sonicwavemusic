@@ -285,6 +285,7 @@ async function extractDirectInnertubeAudio(videoId: string): Promise<string[]> {
     {
       clientName: 'ANDROID_VR',
       clientVersion: '1.60.19',
+      clientId: '28',
       deviceMake: 'Oculus',
       deviceModel: 'Quest 3',
       osName: 'Android',
@@ -296,6 +297,7 @@ async function extractDirectInnertubeAudio(videoId: string): Promise<string[]> {
     {
       clientName: 'IOS',
       clientVersion: '19.29.1',
+      clientId: '5',
       deviceMake: 'Apple',
       deviceModel: 'iPhone16,2',
       osName: 'iPhone',
@@ -303,10 +305,41 @@ async function extractDirectInnertubeAudio(videoId: string): Promise<string[]> {
       userAgent:
         'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)',
     },
+    {
+      clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+      clientVersion: '2.0',
+      clientId: '85',
+      deviceMake: '',
+      deviceModel: '',
+      osName: '',
+      osVersion: '',
+      userAgent:
+        'Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) 85.0.4183.93/6.5 TV Safari/537.36',
+      thirdParty: { embedUrl: 'https://www.youtube.com/' },
+    },
   ];
 
   for (const c of clients) {
     try {
+      const clientPayload: Record<string, unknown> = {
+        clientName: c.clientName,
+        clientVersion: c.clientVersion,
+        hl: 'en',
+        gl: 'IN',
+      };
+      if (c.deviceMake) clientPayload.deviceMake = c.deviceMake;
+      if (c.deviceModel) clientPayload.deviceModel = c.deviceModel;
+      if (c.osName) clientPayload.osName = c.osName;
+      if (c.osVersion) clientPayload.osVersion = c.osVersion;
+      if (c.androidSdkVersion) clientPayload.androidSdkVersion = c.androidSdkVersion;
+
+      const contextPayload: Record<string, unknown> = {
+        client: clientPayload,
+      };
+      if (c.thirdParty) {
+        contextPayload.thirdParty = c.thirdParty;
+      }
+
       const res = await fetchWithTimeout(
         'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
         {
@@ -314,24 +347,12 @@ async function extractDirectInnertubeAudio(videoId: string): Promise<string[]> {
           headers: {
             'Content-Type': 'application/json',
             'User-Agent': c.userAgent,
-            'X-YouTube-Client-Name': c.clientName === 'IOS' ? '5' : '28',
+            'X-YouTube-Client-Name': c.clientId,
             'X-YouTube-Client-Version': c.clientVersion,
           },
           body: JSON.stringify({
             videoId,
-            context: {
-              client: {
-                clientName: c.clientName,
-                clientVersion: c.clientVersion,
-                deviceMake: c.deviceMake,
-                deviceModel: c.deviceModel,
-                osName: c.osName,
-                osVersion: c.osVersion,
-                ...(c.androidSdkVersion ? { androidSdkVersion: c.androidSdkVersion } : {}),
-                hl: 'en',
-                gl: 'IN',
-              },
-            },
+            context: contextPayload,
             playbackContext: {
               contentPlaybackContext: {
                 html5Preference: 'HTML5_PREF_WANTS',
