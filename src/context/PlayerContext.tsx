@@ -175,6 +175,65 @@ async function resolveFastAndEdgeYouTubeStreams(videoId: string): Promise<string
   }
 }
 
+async function fetchEdgeFallbackRelatedTracks(
+  seedTrack: Track,
+  excludeIds: Set<string>,
+  limit = 12
+): Promise<Track[]> {
+  const primaryArtist = seedTrack.artists?.[0]?.name?.trim() || '';
+  const cleanTitle = seedTrack.title.replace(/\(.*?\)|\[.*?\]/g, '').trim();
+  const query = primaryArtist
+    ? `${primaryArtist} hit songs`
+    : `${cleanTitle} similar songs`;
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(
+      `${getApiOrigin()}/api/stream?search=${encodeURIComponent(query)}`,
+      { signal: controller.signal }
+    );
+    if (!res.ok) return [];
+    const data = await res.json();
+    const rawList = Array.isArray(data?.tracks) ? data.tracks : [];
+    const mapped: Track[] = [];
+
+    for (const item of rawList) {
+      const vid = String(item?.videoId || '').trim();
+      if (!/^[a-zA-Z0-9_-]{11}$/.test(vid)) continue;
+      const trackId = `yt_${vid}`;
+      if (excludeIds.has(trackId) || excludeIds.has(vid) || vid === seedTrack.videoId) continue;
+
+      const artistName = String(item?.artist || primaryArtist || 'SonicWave').trim();
+      mapped.push({
+        id: trackId,
+        title: String(item?.title || 'Recommended Track').trim(),
+        album: 'Related Radio',
+        albumId: '',
+        artistText: artistName,
+        artists: [{ id: `artist_${artistName.toLowerCase()}`, name: artistName }],
+        duration: Number(item?.duration || 180),
+        image: String(item?.image || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`),
+        audioUrl: '',
+        audioUrlHigh: '',
+        audioUrlSaver: '',
+        videoId: vid,
+        source: 'youtube',
+        needsResolve: true,
+        qualityLabel: 'HQ Stream',
+      } as Track);
+
+      if (mapped.length >= limit) break;
+    }
+
+    return mapped;
+  } catch {
+    return [];
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 interface PlayerContextValue {
   currentTrack: Track | null;
   userQueue: Track[];
@@ -258,7 +317,7 @@ function buildMediaSessionArtwork(imageUrl?: string): MediaImage[] {
     typeof window !== 'undefined' ? `${window.location.origin}/icon-512.png` : '/icon-512.png';
   return [
     { src: fallbackIcon, sizes: '96x96', type: 'image/png' },
-    { src: fallbackIcon, sizes: '192x192', type: 'image/png' },
+    { src: fallbackIcon, sizes: '192x96', type: 'image/png' },
     { src: fallbackIcon, sizes: '512x512', type: 'image/png' },
   ];
 }
@@ -748,8 +807,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         };
       }
 
-      // If track came from YouTube search or already has a valid 11-char videoId,
-      // resolve ONLY that exact videoId and never let Saavn substitute a random wrong song.
       const hasExplicitYouTubeId =
         track.source === 'youtube' ||
         Boolean(track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId));
@@ -829,7 +886,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ...upNextRef.current.map((t) => t.id),
           ...playHistoryRef.current.slice(-20).map((t) => t.id),
         ]);
-        const related = await fetchRelatedTracks(seedTrack, exclude, 15);
+        let related = await fetchRelatedTracks(seedTrack, exclude, 15);
+        if (!related || related.length === 0) {
+          related = await fetchEdgeFallbackRelatedTracks(seedTrack, exclude, 15);
+        }
         if (related.length > 0 && currentTrackRef.current?.id === seedTrack.id) {
           setUpNext((prev) => {
             const existingIds = new Set(prev.map((t) => t.id));
@@ -860,7 +920,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           seedTrack.id,
           ...playHistoryRef.current.slice(-25).map((t) => t.id),
         ]);
-        const related = await fetchRelatedTracks(seedTrack, exclude, 15);
+        let related = await fetchRelatedTracks(seedTrack, exclude, 15);
+        if (!related || related.length === 0) {
+          related = await fetchEdgeFallbackRelatedTracks(seedTrack, exclude, 15);
+        }
         if (related.length > 0) {
           const [first, ...rest] = related;
           setPlayHistory((prev) => [...prev.slice(-49), seedTrack]);
@@ -1425,7 +1488,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     (async () => {
       const nativeBridge = getNativeBridge();
 
-      // Fast-path for YouTube-sourced tracks in APK: resolve exact videoId via Edge + NewPipeExtractor
       if (nativeBridge && currentTrack.videoId && !currentTrack.audioUrl && !currentTrack.isLocal) {
         const ytStreams = await resolveFastAndEdgeYouTubeStreams(currentTrack.videoId);
         if (cancelled) return;
