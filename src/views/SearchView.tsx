@@ -160,7 +160,6 @@ export const SearchView: React.FC<SearchViewProps> = ({
     };
   }, [browseHubId, query, browseHubCache]);
 
-  // Close mobile dropdown on outside tap OR page scroll
   useEffect(() => {
     if (!mobileDropdownOpen) return;
     const handleOutside = (e: MouseEvent | TouchEvent) => {
