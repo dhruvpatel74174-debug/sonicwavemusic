@@ -1101,17 +1101,32 @@ export async function resolvePlayableStream(
     }
   } catch {}
 
-  let primaryVideoId =
+    let primaryVideoId =
     track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId) ? track.videoId : undefined;
   let fallbackVids: string[] = [];
 
   if (!primaryVideoId) {
-    const ytList = await searchYouTubeMusic(fullQuery || searchTitle);
-    if (ytList.length > 0 && ytList[0].videoId) {
-      primaryVideoId = ytList[0].videoId;
-      fallbackVids = ytList.slice(1, 5).map((t) => t.videoId!).filter(Boolean);
+    const rawYtList = await searchYouTubeMusic(`${fullQuery || searchTitle} official audio`);
+    const targetArtists = track.artists.map((a) => a.name);
+    const cleanYtList = rawYtList.filter(
+      (cand) => !DERIVATIVE_KEYWORDS.some((kw) => cand.title.toLowerCase().includes(kw))
+    );
+    const verifiedYtList = cleanYtList.filter((cand) =>
+      verifyYouTubeCandidateMatchesTrack(searchTitle, targetArtists, cand)
+    );
+    const finalYtList =
+      verifiedYtList.length > 0
+        ? verifiedYtList
+        : cleanYtList.length > 0
+        ? cleanYtList
+        : rawYtList;
+
+    if (finalYtList.length > 0 && finalYtList[0].videoId) {
+      primaryVideoId = finalYtList[0].videoId;
+      fallbackVids = finalYtList.slice(1, 5).map((t) => t.videoId!).filter(Boolean);
     }
   }
+
 
   if (primaryVideoId) {
     const ytStreams = await resolveYouTubeAudioStreams(primaryVideoId);
