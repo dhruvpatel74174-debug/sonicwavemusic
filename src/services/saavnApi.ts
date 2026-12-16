@@ -260,7 +260,7 @@ async function saavnFetch(pathWithQuery: string, noCache = false): Promise<any> 
 
   if (!skipPrimary) {
     try {
-      const json = await fetchJsonWithTimeout(`${PRIMARY_BASE}${pathWithQuery}`, 2600, noCache);
+      const json = await fetchJsonWithTimeout(`${PRIMARY_BASE}${pathWithQuery}`, 2200, noCache);
       if (json && json.success !== false) {
         return json;
       }
@@ -269,7 +269,7 @@ async function saavnFetch(pathWithQuery: string, noCache = false): Promise<any> 
     }
   }
 
-  const fallbackJson = await fetchJsonWithTimeout(`${FALLBACK_BASE}${pathWithQuery}`, 6500, noCache);
+  const fallbackJson = await fetchJsonWithTimeout(`${FALLBACK_BASE}${pathWithQuery}`, 4500, noCache);
   return fallbackJson;
 }
 
@@ -394,7 +394,7 @@ export async function searchYouTubeMusic(query: string): Promise<Track[]> {
   try {
     const edgeData = await fetchJsonWithTimeout(
       `${getEdgeApiBase()}/api/stream?search=${encodeURIComponent(cleaned)}`,
-      5500,
+      3800,
       true
     );
     const edgeTracks = Array.isArray(edgeData?.tracks) ? edgeData.tracks : [];
@@ -428,7 +428,7 @@ export async function searchYouTubeMusic(query: string): Promise<Track[]> {
   const pipedPromises = PIPED_MIRRORS.slice(0, 2).map(async (mirror): Promise<Track[]> => {
     const json = await fetchJsonWithTimeout(
       `${mirror}/search?q=${encodeURIComponent(cleaned)}&filter=music_songs`,
-      3600,
+      2600,
       true
     );
     const items = Array.isArray(json?.items) ? json.items : [];
@@ -463,7 +463,7 @@ export async function searchYouTubeMusic(query: string): Promise<Track[]> {
   const invPromises = INVIDIOUS_MIRRORS.map(async (mirror): Promise<Track[]> => {
     const json = await fetchJsonWithTimeout(
       `${mirror}/search?q=${encodeURIComponent(cleaned)}&type=video`,
-      3800,
+      2800,
       true
     );
     const items = Array.isArray(json) ? json : [];
@@ -506,17 +506,14 @@ export async function resolveYouTubeAudioStreams(videoId: string): Promise<strin
   const allPiped = [
     ...PIPED_MIRRORS,
     'https://api.piped.private.coffee',
-    'https://pipedapi.in.projectsegfau.lt',
   ];
   const allInv = [
     ...INVIDIOUS_MIRRORS,
     'https://iv.ggtyler.dev/api/v1',
-    'https://invidious.privacyredirect.com/api/v1',
   ];
 
-  // 1. Device-IP direct resolution first (uses phone's mobile IP so ExoPlayer doesn't get datacenter-blocked)
   const pipedPromises = allPiped.map(async (mirror): Promise<string[]> => {
-    const json = await fetchJsonWithTimeout(`${mirror}/streams/${videoId}`, 3800, true);
+    const json = await fetchJsonWithTimeout(`${mirror}/streams/${videoId}`, 1800, true);
     const streams = Array.isArray(json?.audioStreams) ? json.audioStreams : [];
     const urls = streams
       .map((s: any) => ({ ...s, safeUrl: upgradeToHttpsUrl(s?.url) }))
@@ -534,7 +531,7 @@ export async function resolveYouTubeAudioStreams(videoId: string): Promise<strin
   });
 
   const invidiousPromises = allInv.map(async (mirror): Promise<string[]> => {
-    const json = await fetchJsonWithTimeout(`${mirror}/videos/${videoId}`, 4000, true);
+    const json = await fetchJsonWithTimeout(`${mirror}/videos/${videoId}`, 1800, true);
     const formats = Array.isArray(json?.adaptiveFormats) ? json.adaptiveFormats : [];
     const urls = formats
       .filter((f: any) => String(f?.type || '').startsWith('audio/'))
@@ -552,28 +549,15 @@ export async function resolveYouTubeAudioStreams(videoId: string): Promise<strin
     return urls;
   });
 
-  const settled = await Promise.allSettled([...pipedPromises, ...invidiousPromises]);
-  const ordered: string[] = [];
-  const seen = new Set<string>();
-  for (const res of settled) {
-    if (res.status === 'fulfilled') {
-      for (const u of res.value) {
-        if (u && !seen.has(u)) {
-          seen.add(u);
-          ordered.push(u);
-        }
-      }
-    }
-  }
-  if (ordered.length > 0) {
-    return ordered.slice(0, 8);
-  }
+  try {
+    const fastWinner = await Promise.any([...pipedPromises, ...invidiousPromises]);
+    if (fastWinner.length > 0) return fastWinner;
+  } catch {}
 
-  // 2. Fallback to Edge API
   try {
     const edgeData = await fetchJsonWithTimeout(
       `${getEdgeApiBase()}/api/stream?v=${encodeURIComponent(videoId)}`,
-      5000,
+      2200,
       true
     );
     if (Array.isArray(edgeData?.urls) && edgeData.urls.length > 0) {
@@ -640,14 +624,14 @@ export async function searchItunesTracks(query: string, limit = 15): Promise<Tra
       `https://itunes.apple.com/search?term=${encodeURIComponent(
         cleaned
       )}&country=IN&media=music&entity=song&limit=${limit}`,
-      4000,
+      3500,
       false
     ),
     fetchJsonWithTimeout(
       `https://itunes.apple.com/search?term=${encodeURIComponent(
         cleaned
       )}&media=music&entity=song&limit=${Math.min(10, limit)}`,
-      4000,
+      3500,
       false
     ),
   ]);
@@ -1012,50 +996,32 @@ export async function resolvePlayableStream(
       ? track.artists[0].name
       : '';
   const cleanArtist = artistName.split(/[,&]/)[0]?.trim() || '';
-  const twoWordTitle = searchTitle.split(/\s+/).slice(0, 2).join(' ').trim();
-  const shortTitle = searchTitle.split(/\s+/).slice(0, 3).join(' ').trim();
   const fullQuery = `${searchTitle} ${cleanArtist}`.trim();
 
-  // 1. Direct JioSaavn search (saavn.sumit.co & saavn.dev in parallel)
-  const saavnQueries = Array.from(
-    new Set([
-      fullQuery,
-      searchTitle,
-      `${twoWordTitle} ${cleanArtist}`.trim(),
-      shortTitle,
-    ])
-  ).filter((q) => q && q.length >= 2);
+  // 1. Fast parallel check: JioSaavn + Edge DES-ECB decryptor together (max 2.5s)
+  try {
+    const [saavnDirectRes, edgeSaavnRes] = await Promise.allSettled([
+      fetchJsonWithTimeout(
+        `https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(fullQuery || searchTitle)}&limit=6&page=1`,
+        2200,
+        false
+      ),
+      fetchJsonWithTimeout(
+        `${getEdgeApiBase()}/api/stream?saavn=${encodeURIComponent(fullQuery || searchTitle)}`,
+        2500,
+        true
+      ),
+    ]);
 
-  for (const q of saavnQueries) {
-    try {
-      const [r1, r2] = await Promise.allSettled([
-        fetchJsonWithTimeout(
-          `https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(q)}&limit=10&page=1`,
-          4200,
-          false
-        ),
-        fetchJsonWithTimeout(
-          `https://saavn.dev/api/search/songs?query=${encodeURIComponent(q)}&limit=10&page=1`,
-          3200,
-          false
-        ),
-      ]);
-      const rawList: RawSong[] = [
-        ...(r1.status === 'fulfilled' && Array.isArray(r1.value?.data?.results)
-          ? r1.value.data.results
-          : []),
-        ...(r2.status === 'fulfilled' && Array.isArray(r2.value?.data?.results)
-          ? r2.value.data.results
-          : []),
-      ];
-      const normalized = rawList
+    if (saavnDirectRes.status === 'fulfilled' && Array.isArray(saavnDirectRes.value?.data?.results)) {
+      const normalized = saavnDirectRes.value.data.results
         .map(normalizeSong)
-        .filter((t): t is Track => t !== null && Boolean(t.audioUrl));
+        .filter((t: Track | null): t is Track => t !== null && Boolean(t.audioUrl));
       const nonDerivative = normalized.filter(
-        (cand) => !DERIVATIVE_KEYWORDS.some((kw) => cand.title.toLowerCase().includes(kw))
+        (cand: Track) => !DERIVATIVE_KEYWORDS.some((kw) => cand.title.toLowerCase().includes(kw))
       );
       const bestMatch =
-        nonDerivative.find((cand) => computeTitleSimilarity(searchTitle, cand.title) >= 0.45) ||
+        nonDerivative.find((cand: Track) => computeTitleSimilarity(searchTitle, cand.title) >= 0.45) ||
         nonDerivative[0] ||
         normalized[0];
 
@@ -1084,20 +1050,12 @@ export async function resolvePlayableStream(
           };
         }
       }
-    } catch {}
-  }
+    }
 
-  // 2. Server-side Edge JioSaavn DES-ECB decryptor
-  for (const q of saavnQueries.slice(0, 3)) {
-    try {
-      const edgeSaavn = await fetchJsonWithTimeout(
-        `${getEdgeApiBase()}/api/stream?saavn=${encodeURIComponent(q)}`,
-        4500,
-        true
+    if (edgeSaavnRes.status === 'fulfilled' && Array.isArray(edgeSaavnRes.value?.urls)) {
+      const edgeUrls: string[] = edgeSaavnRes.value.urls.filter(
+        (u: unknown): u is string => typeof u === 'string' && u.startsWith('http')
       );
-      const edgeUrls: string[] = Array.isArray(edgeSaavn?.urls)
-        ? edgeSaavn.urls.filter((u: unknown): u is string => typeof u === 'string' && u.startsWith('http'))
-        : [];
       if (edgeUrls.length > 0) {
         resolvedAudioCache.set(track.id, {
           playbackMode: 'audio',
@@ -1117,10 +1075,10 @@ export async function resolvePlayableStream(
           audioUrlSaver: edgeUrls[1] || edgeUrls[0],
         };
       }
-    } catch {}
-  }
+    }
+  } catch {}
 
-  // 3. YouTube / BGM / Phonk stream resolution
+  // 2. YouTube / BGM / Phonk stream resolution (fast 1.8s check so track starts immediately)
   let primaryVideoId =
     track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId) ? track.videoId : undefined;
   let fallbackVids: string[] = [];
@@ -1340,6 +1298,16 @@ export function rankSongsForQuery(
         score += 65;
       } else if (track.source === 'youtube') {
         score += isStrongTitleMatch || isStrongArtistMatch ? 75 : 30;
+      }
+
+      // Prefer original ~40s-95s BGM/theme tracks over 2+ min extended/looped versions
+      if (
+        isStrongTitleMatch &&
+        /\b(hurricane|bgm|theme|ost|score|intro|outro)\b/i.test(queryLower) &&
+        track.duration > 30 &&
+        track.duration <= 95
+      ) {
+        score += 110;
       }
 
       if (isStrongTitleMatch || isStrongArtistMatch) {
