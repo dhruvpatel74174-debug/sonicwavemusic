@@ -273,7 +273,6 @@ export const GuestProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return { ok: false, message: 'Enter your old Guest ID (e.g. Guest_#9095E2) or Backup Code.' };
       }
 
-      // Case 1: Full portable backup code (`SWB1_...`)
       if (cleaned.startsWith('SWB1_')) {
         try {
           const decoded = JSON.parse(decodeUtf8Base64(cleaned.slice(5)));
@@ -306,7 +305,6 @@ export const GuestProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
 
-      // Case 2: Old Guest ID (`Guest_#9095E2` or `#9095E2` or `9095E2`)
       let normalizedId = cleaned;
       if (/^#?[0-9a-fA-F]{6}$/.test(cleaned)) {
         normalizedId = `Guest_#${cleaned.replace(/^#/, '').toUpperCase()}`;
@@ -322,7 +320,6 @@ export const GuestProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         };
       }
 
-      // Check if existing vault exists on device first
       const existingSync = loadGuestDataSync(normalizedId);
       if (existingSync) {
         setActiveGuestId(normalizedId);
