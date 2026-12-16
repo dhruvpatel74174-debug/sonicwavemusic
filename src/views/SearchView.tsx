@@ -125,6 +125,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   const [loadingSuggestions, setLoadingSuggestions] = useState(false);
   const [mobileDropdownOpen, setMobileDropdownOpen] = useState(false);
   const mobileSearchWrapRef = useRef<HTMLDivElement>(null);
+  const mobileInputRef = useRef<HTMLInputElement>(null);
 
   const genreCards = getGenreBrowseCards();
   const queryPlan = useMemo(() => buildSmartQueryPlan(query), [query]);
@@ -159,6 +160,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
     };
   }, [browseHubId, query, browseHubCache]);
 
+  // Close mobile dropdown on outside tap OR page scroll
   useEffect(() => {
     if (!mobileDropdownOpen) return;
     const handleOutside = (e: MouseEvent | TouchEvent) => {
@@ -167,13 +169,27 @@ export const SearchView: React.FC<SearchViewProps> = ({
         !mobileSearchWrapRef.current.contains(e.target as Node)
       ) {
         setMobileDropdownOpen(false);
+        mobileInputRef.current?.blur();
       }
+    };
+    const handleScroll = (e: Event) => {
+      if (
+        mobileSearchWrapRef.current &&
+        e.target instanceof Node &&
+        mobileSearchWrapRef.current.contains(e.target)
+      ) {
+        return;
+      }
+      setMobileDropdownOpen(false);
+      mobileInputRef.current?.blur();
     };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('touchstart', handleOutside, { passive: true });
+    window.addEventListener('scroll', handleScroll, true);
     return () => {
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('touchstart', handleOutside);
+      window.removeEventListener('scroll', handleScroll, true);
     };
   }, [mobileDropdownOpen]);
 
@@ -210,6 +226,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   }, [query, mobileDropdownOpen]);
 
   const handleSelectRegion = (nextRegion: RegionFilter) => {
+    setMobileDropdownOpen(false);
     setRegionFilter(nextRegion);
     if (!query.trim() && nextRegion !== 'all') {
       onQueryChange(REGION_DEFAULT_QUERIES[nextRegion]);
@@ -309,6 +326,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
   const handlePickSuggestion = (item: PredictiveSuggestion) => {
     setMobileDropdownOpen(false);
+    mobileInputRef.current?.blur();
     saveRecentSearch(item.title, guest?.guestId);
     if (item.type === 'artist' && item.artist) {
       onQueryChange(item.artist.name);
@@ -316,6 +334,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
       return;
     }
     if (item.type === 'song' && item.track) {
+      onQueryChange(item.title);
       const list = songs.length > 0 ? songs : [item.track];
       playTrack(item.track, list);
       return;
@@ -325,12 +344,14 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
   const handleFillQuery = (text: string) => {
     setMobileDropdownOpen(false);
+    mobileInputRef.current?.blur();
     saveRecentSearch(text, guest?.guestId);
     onQueryChange(text);
   };
 
   const handleQuickTermClick = (term: string) => {
     setMobileDropdownOpen(false);
+    mobileInputRef.current?.blur();
     saveRecentSearch(term, guest?.guestId);
     onQueryChange(term);
   };
@@ -360,6 +381,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
             className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#B3B3B3] pointer-events-none"
           />
           <input
+            ref={mobileInputRef}
             type="search"
             value={query}
             onFocus={() => setMobileDropdownOpen(true)}
@@ -370,11 +392,13 @@ export const SearchView: React.FC<SearchViewProps> = ({
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 setMobileDropdownOpen(false);
+                mobileInputRef.current?.blur();
                 if (query.trim().length >= 2) {
                   saveRecentSearch(query.trim(), guest?.guestId);
                 }
               } else if (e.key === 'Escape') {
                 setMobileDropdownOpen(false);
+                mobileInputRef.current?.blur();
               }
             }}
             placeholder="Search songs, BGM, phonks, artists..."
