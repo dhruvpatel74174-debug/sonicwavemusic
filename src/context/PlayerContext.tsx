@@ -258,7 +258,7 @@ function buildMediaSessionArtwork(imageUrl?: string): MediaImage[] {
     typeof window !== 'undefined' ? `${window.location.origin}/icon-512.png` : '/icon-512.png';
   return [
     { src: fallbackIcon, sizes: '96x96', type: 'image/png' },
-    { src: fallbackIcon, sizes: '192x192', type: 'image/png' },
+    { src: fallbackIcon, sizes: '192x96', type: 'image/png' },
     { src: fallbackIcon, sizes: '512x512', type: 'image/png' },
   ];
 }
@@ -748,8 +748,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         };
       }
 
-      // If track came from YouTube search or already has a valid 11-char videoId,
-      // resolve ONLY that exact videoId and never let Saavn substitute a random wrong song.
       const hasExplicitYouTubeId =
         track.source === 'youtube' ||
         Boolean(track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId));
@@ -1179,6 +1177,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setIsLoadingAudio(false);
       setAudioError(null);
       audio.playbackRate = playbackSpeedRef.current;
+      backgroundAudioKeepAlive.start();
       if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
         try {
           navigator.mediaSession.playbackState = 'playing';
@@ -1193,6 +1192,20 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       audio.volume = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
     };
     const handlePause = () => {
+      if (
+        !userPausedRef.current &&
+        activeEngineRef.current === 'audio' &&
+        audio.src &&
+        typeof document !== 'undefined' &&
+        document.hidden
+      ) {
+        window.setTimeout(() => {
+          if (!userPausedRef.current && activeEngineRef.current === 'audio' && audio.paused && audio.src) {
+            void audio.play().catch(() => {});
+          }
+        }, 120);
+        return;
+      }
       setIsPlaying(false);
       if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
         try {
@@ -1425,7 +1438,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     (async () => {
       const nativeBridge = getNativeBridge();
 
-      // Fast-path for YouTube-sourced tracks in APK: resolve exact videoId via Edge + NewPipeExtractor
       if (nativeBridge && currentTrack.videoId && !currentTrack.audioUrl && !currentTrack.isLocal) {
         const ytStreams = await resolveFastAndEdgeYouTubeStreams(currentTrack.videoId);
         if (cancelled) return;
@@ -2288,7 +2300,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           : 'paused';
       } catch {}
     }
-    if (currentTrack && isPlaying && activeEngineRef.current === 'youtube_iframe') {
+    if (currentTrack && isPlaying) {
       backgroundAudioKeepAlive.start();
     } else {
       backgroundAudioKeepAlive.stop();
@@ -2398,36 +2410,63 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   useEffect(() => {
     if (typeof document === 'undefined') return;
     let resumeCheckTimer: number | null = null;
+    let bgGuardInterval: number | null = null;
+
+    const clearBgGuard = () => {
+      if (bgGuardInterval !== null) {
+        window.clearInterval(bgGuardInterval);
+        bgGuardInterval = null;
+      }
+    };
 
     const handleVisibilityChange = () => {
       if (!currentTrackRef.current) {
+        clearBgGuard();
         backgroundAudioKeepAlive.stop();
         return;
       }
 
       if (activeEngineRef.current === 'native_android') {
+        clearBgGuard();
         return;
       }
 
       if (document.hidden) {
-        if (!userPausedRef.current && activeEngineRef.current === 'audio' && audioRef.current) {
-          if (audioRef.current.paused && audioRef.current.src) {
-            void audioRef.current.play().catch(() => {});
-          }
-        } else if (!userPausedRef.current && activeEngineRef.current === 'youtube_iframe') {
+        if (!userPausedRef.current) {
           backgroundAudioKeepAlive.start();
-          youtubeIframeController.ensurePlayingIfActive();
-          if (resumeCheckTimer !== null) window.clearTimeout(resumeCheckTimer);
-          resumeCheckTimer = window.setTimeout(() => {
-            if (!userPausedRef.current && activeEngineRef.current === 'youtube_iframe') {
+          clearBgGuard();
+          bgGuardInterval = window.setInterval(() => {
+            if (userPausedRef.current || !currentTrackRef.current) {
+              clearBgGuard();
+              return;
+            }
+            if (activeEngineRef.current === 'audio' && audioRef.current) {
+              if (audioRef.current.paused && audioRef.current.src) {
+                void audioRef.current.play().catch(() => {});
+              }
+            } else if (activeEngineRef.current === 'youtube_iframe') {
               youtubeIframeController.ensurePlayingIfActive();
             }
-          }, 200);
+          }, 300);
+
+          if (activeEngineRef.current === 'audio' && audioRef.current && audioRef.current.paused && audioRef.current.src) {
+            void audioRef.current.play().catch(() => {});
+          } else if (activeEngineRef.current === 'youtube_iframe') {
+            youtubeIframeController.ensurePlayingIfActive();
+            if (resumeCheckTimer !== null) window.clearTimeout(resumeCheckTimer);
+            resumeCheckTimer = window.setTimeout(() => {
+              if (!userPausedRef.current && activeEngineRef.current === 'youtube_iframe') {
+                youtubeIframeController.ensurePlayingIfActive();
+              }
+            }, 200);
+          }
         } else {
+          clearBgGuard();
           backgroundAudioKeepAlive.stop();
         }
       } else {
-        if (activeEngineRef.current !== 'youtube_iframe' || userPausedRef.current) {
+        clearBgGuard();
+        if (userPausedRef.current) {
           backgroundAudioKeepAlive.stop();
         }
 
@@ -2461,6 +2500,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      clearBgGuard();
       if (resumeCheckTimer !== null) window.clearTimeout(resumeCheckTimer);
     };
   }, [syncMediaSessionPosition]);
