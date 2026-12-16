@@ -116,7 +116,7 @@ export const GuestProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return !initialSyncGuest.onboardingCompleted;
   });
 
-  const blobUrlCacheRef = useRef>(new Map());
+  const blobUrlCacheRef = useRef(new Map());
   const blobUrlCache = blobUrlCacheRef.current;
 
   const pendingSaveDataRef = useRef<GuestUserData | null>(null);
