@@ -556,7 +556,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const startPlaybackImmediatelyOnTap = useCallback(
     (track: Track) => {
-      silenceAllEnginesImmediately();
+            if (activeEngineRef.current !== 'audio') {
+        silenceAllEnginesImmediately();
+      }
+
 
       const rawDirect =
         audioQualityRef.current === 'saver'
@@ -2235,7 +2238,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const track = currentTrackRef.current;
       if (track && !track.isLocal) {
         const rawUrl =
-          quality === 'hires'
+                    quality === 'hires' || quality === 'high'
             ? track.audioUrlHigh || track.audioUrl
             : track.audioUrlSaver || track.audioUrl;
         const nextUrl = rawUrl ? upgradeToHttpsUrl(rawUrl, true) : '';
