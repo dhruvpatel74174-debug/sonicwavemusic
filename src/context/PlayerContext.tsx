@@ -606,7 +606,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       audio.volume = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
       audio.src = queue[0];
       audio.playbackRate = playbackSpeedRef.current;
-      audio.load();
       void audio.play().catch(() => {});
     },
     [silenceAllEnginesImmediately, startNativeTrack]
@@ -1284,7 +1283,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           setIsLoadingAudio(true);
           audio.src = nextUrl;
           audio.playbackRate = playbackSpeedRef.current;
-          audio.load();
           void audio.play().catch(() => {});
           return;
         }
@@ -1471,7 +1469,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               if (nextUrl && nextUrl !== audio.src) {
                 audio.src = nextUrl;
                 audio.playbackRate = playbackSpeedRef.current;
-                audio.load();
                 void audio.play().catch(() => {});
                 return;
               }
@@ -1658,7 +1655,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       audio.volume = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
       audio.src = webQueue[0];
       audio.playbackRate = playbackSpeedRef.current;
-      audio.load();
 
       if (!currentTrack.isLocal) {
         audioStallTimerRef.current = window.setTimeout(() => {
@@ -1674,7 +1670,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               if (nextUrl && nextUrl !== audio.src) {
                 audio.src = nextUrl;
                 audio.playbackRate = playbackSpeedRef.current;
-                audio.load();
                 void audio.play().catch(() => {});
                 return;
               }
@@ -1695,7 +1690,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           fallbackIdxRef.current += 1;
           if (nextUrl) {
             audio.src = nextUrl;
-            audio.load();
             try {
               await audio.play();
               recordRecentlyPlayed(hydratedTrack);
@@ -2269,7 +2263,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             const wasPlaying = !audio.paused;
             const resumeAt = audio.currentTime || 0;
             audio.src = proxiedNext;
-            audio.load();
             const onLoaded = () => {
               audio.currentTime = Math.min(resumeAt, audio.duration || resumeAt);
               audio.playbackRate = playbackSpeedRef.current;
