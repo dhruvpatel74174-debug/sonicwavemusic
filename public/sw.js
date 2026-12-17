@@ -14,6 +14,16 @@ self.addEventListener('activate', function (e) {
 
 self.addEventListener('fetch', function (e) {
   if (e.request.method !== 'GET') return;
+  const url = e.request.url;
+  if (
+    e.request.destination === 'audio' ||
+    url.includes('saavncdn.com') ||
+    url.includes('.mp4') ||
+    url.includes('.m4a') ||
+    e.request.headers.has('range')
+  ) {
+    return;
+  }
   e.respondWith(
     fetch(e.request).catch(function () {
       return caches.match(e.request).then(function (cached) {
