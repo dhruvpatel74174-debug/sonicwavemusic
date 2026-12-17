@@ -1514,7 +1514,29 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           return;
         }
       }
+const existingRaw =
+  audioQualityRef.current === 'saver'
+    ? currentTrack.audioUrlSaver || currentTrack.audioUrl
+    : currentTrack.audioUrlHigh || currentTrack.audioUrl;
+const existingUrl = existingRaw ? upgradeToHttpsUrl(existingRaw, true) : '';
 
+if (!nativeBridge && !currentTrack.isLocal && existingUrl) {
+  const audio = audioRef.current;
+  if (audio) {
+    haltAllOtherEnginesExcept('audio');
+    activeEngineRef.current = 'audio';
+    audio.muted = isMutedRef.current;
+    audio.volume = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
+    if (audio.src !== existingUrl) {
+      audio.src = existingUrl;
+    }
+    audio.playbackRate = playbackSpeedRef.current;
+    setIsLoadingAudio(false);
+    void audio.play().catch(() => {});
+    recordRecentlyPlayed(currentTrack);
+    return;
+  }
+}
       const resolved = await getTrackUrlForQuality(currentTrack, audioQualityRef.current);
       if (cancelled) return;
 
