@@ -590,10 +590,17 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
-      const audio = audioRef.current;
-      if (!audio || track.isLocal) return;
-      if (!safeDirect || !safeDirect.startsWith('http')) return;
-
+      const audio = audioRef.current || (document.getElementById('sonicwave-native-audio') as HTMLAudioElement | null);
+console.log('[SW DEBUG]', {
+  title: track.title,
+  hasAudioRef: Boolean(audioRef.current),
+  hasDomAudio: Boolean(audio),
+  rawDirect,
+  safeDirect,
+  isLocal: track.isLocal,
+});
+if (!audio || track.isLocal) return;
+if (!safeDirect || !safeDirect.startsWith('http')) return;
       const proxiedPrimary = wrapWithEdgeStreamProxy(safeDirect);
       const rawFallbacks = (track.fallbackAudioUrls || [])
         .map((u) => upgradeToHttpsUrl(u, true))
