@@ -1661,13 +1661,14 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       audio.muted = isMutedRef.current;
       audio.volume = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
-      if (audio.src !== webQueue[0]) {
-  audio.src = webQueue[0];
+      const directUrl = upgradeToHttpsUrl(src, true);
+if (audio.src !== directUrl) {
+  audio.src = directUrl;
 }
 audio.playbackRate = playbackSpeedRef.current;
 setIsLoadingAudio(false);
 
-
+/*
       if (!currentTrack.isLocal) {
         audioStallTimerRef.current = window.setTimeout(() => {
           if (
@@ -1690,7 +1691,7 @@ setIsLoadingAudio(false);
           }
         }, 2500);
       }
-
+*/
       try {
         await audio.play();
         consecutiveSkipCountRef.current = 0;
