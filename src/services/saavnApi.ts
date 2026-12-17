@@ -1022,7 +1022,7 @@ export async function resolvePlayableStream(
   const cleanArtist = artistName.split(/[,&]/)[0]?.trim() || '';
   const fullQuery = `${searchTitle} ${cleanArtist}`.trim();
 
-  // JioSaavn-First: Try direct 320kbps / 160kbps MP3 before YouTube fallback
+  // JioSaavn-First: Strict Title + Artist Match so wrong covers never play
   try {
     const [saavnDirectRes, edgeSaavnRes] = await Promise.allSettled([
       fetchJsonWithTimeout(
@@ -1045,9 +1045,14 @@ export async function resolvePlayableStream(
         (cand: Track) => !DERIVATIVE_KEYWORDS.some((kw) => cand.title.toLowerCase().includes(kw))
       );
       const strictMatch = nonDerivative.find(
-        (cand: Track) => computeTitleSimilarity(searchTitle, cand.title) >= 0.65
+        (cand: Track) =>
+          computeTitleSimilarity(searchTitle, cand.title) >= 0.72 &&
+          artistsMatchStrictly(
+            track.artists.map((a) => a.name),
+            `${cand.artistText} ${cand.title}`
+          )
       );
-      const bestMatch = strictMatch || (track.source !== 'youtube' ? nonDerivative[0] : undefined);
+      const bestMatch = strictMatch;
 
       if (bestMatch) {
         const chosenUrl = preferHigh
@@ -1331,7 +1336,6 @@ export function rankSongsForQuery(
       if (track.itunesVerified || track.source === 'itunes') {
         score += isStrongTitleMatch || isStrongArtistMatch ? 120 : 65;
       }
-      // JioSaavn-First boost so direct 320kbps MP3s appear above YouTube fallback
       if (track.source === 'saavn') {
         score += track.qualityLabel === '320kbps' ? 180 : 140;
       } else if (track.source === 'youtube') {
