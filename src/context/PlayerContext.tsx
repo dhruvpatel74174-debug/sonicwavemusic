@@ -317,7 +317,7 @@ function buildMediaSessionArtwork(imageUrl?: string): MediaImage[] {
     typeof window !== 'undefined' ? `${window.location.origin}/icon-512.png` : '/icon-512.png';
   return [
     { src: fallbackIcon, sizes: '96x96', type: 'image/png' },
-    { src: fallbackIcon, sizes: '192x96', type: 'image/png' },
+    { src: fallbackIcon, sizes: '192x192', type: 'image/png' },
     { src: fallbackIcon, sizes: '512x512', type: 'image/png' },
   ];
 }
@@ -590,11 +590,12 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const rawFallbacks = (track.fallbackAudioUrls || [])
         .map((u) => upgradeToHttpsUrl(u, true))
         .filter((u): u is string => Boolean(u));
+      // Direct URL first for instant playback & working seek/notification; proxy only as fallback
       const queue = [
-        proxiedPrimary,
         safeDirect,
-        ...rawFallbacks.map(wrapWithEdgeStreamProxy),
         ...rawFallbacks,
+        proxiedPrimary,
+        ...rawFallbacks.map(wrapWithEdgeStreamProxy),
       ].filter((u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx);
 
       syncStartedTrackIdRef.current = track.id;
@@ -866,7 +867,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     try {
       const resolved = await getTrackUrlForQuality(nextCandidate, audioQualityRef.current);
       if (resolved.playbackMode === 'audio' && resolved.url && prefetchAudioRef.current) {
-        prefetchAudioRef.current.src = wrapWithEdgeStreamProxy(resolved.url);
+        prefetchAudioRef.current.src = resolved.url;
         prefetchAudioRef.current.preload = 'metadata';
         prefetchAudioRef.current.load();
       }
@@ -1647,7 +1648,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!audio) return;
       haltAllOtherEnginesExcept('audio');
       activeEngineRef.current = 'audio';
-      const webQueue = [proxiedSrc, src, ...nativeFallbacks].filter(
+      const webQueue = [src, ...nativeFallbacks, proxiedSrc].filter(
         (u, i, arr) => Boolean(u) && arr.indexOf(u) === i
       );
       fallbackUrlsRef.current = webQueue.slice(1);
@@ -2263,7 +2264,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
 
         if (audio && activeEngineRef.current === 'audio' && nextUrl) {
-          const proxiedNext = wrapWithEdgeStreamProxy(nextUrl);
+          const proxiedNext = nextUrl;
           if (proxiedNext !== audio.src) {
             const wasPlaying = !audio.paused;
             const resumeAt = audio.currentTime || 0;
