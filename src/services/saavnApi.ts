@@ -182,8 +182,8 @@ function getAllAudioUrls(items: RawDownloadUrl[] | undefined): string[] {
 export function normalizeSong(raw: RawSong): Track | null {
   if (!raw || !raw.id) return null;
   const audioUrlHigh = getAudioUrlByQuality(raw.downloadUrl, [
-    '160kbps',
     '320kbps',
+    '160kbps',
     '96kbps',
     '48kbps',
   ]);
@@ -194,7 +194,7 @@ export function normalizeSong(raw: RawSong): Track | null {
     '320kbps',
   ]);
   const allUrls = getAllAudioUrls(raw.downloadUrl);
-  const audioUrl = audioUrlSaver || audioUrlHigh;
+    const audioUrl = audioUrlHigh || audioUrlSaver;
   const title = decodeHtml(raw.name || raw.title || 'Untitled');
   const artists = extractArtists(raw);
   const albumName =
