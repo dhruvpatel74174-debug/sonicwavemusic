@@ -1324,7 +1324,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return () => {
       clearAudioStallTimer();
       audio.pause();
-      audio.src = '';
+      // audio.src = '';
       if (audio.parentNode) {
         audio.parentNode.removeChild(audio);
       }
