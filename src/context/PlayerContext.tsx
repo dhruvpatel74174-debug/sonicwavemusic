@@ -558,7 +558,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     (track: Track) => {
             if (activeEngineRef.current !== 'audio') {
         silenceAllEnginesImmediately();
+            } else if (audioRef.current) {
+        audioRef.current.currentTime = 0;
       }
+
 
 
       const rawDirect =
@@ -2227,11 +2230,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (quality === audioQualityRef.current) return;
       setAudioQualityState(quality);
       showToast(
-        quality === 'hires'
-          ? '320 kbps Studio Audio (Direct Hardware Output) active'
-          : quality === 'high'
-          ? 'Fast-Start HQ Stream (160 kbps · Zero Buffering) active'
-          : 'Data Saver Stream active'
+                  quality === 'hires' || quality === 'high'
+            ? '320 kbps Studio Audio (Direct Hardware Output) active'
+            : 'Data Saver Stream active'
+
       );
 
       const audio = audioRef.current;
