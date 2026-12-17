@@ -579,7 +579,7 @@ export async function resolveYouTubeAudioStreams(videoId: string): Promise<strin
   try {
     const edgeData = await fetchJsonWithTimeout(
       `${getEdgeApiBase()}/api/stream?v=${encodeURIComponent(videoId)}`,
-      2200,
+      4500,
       true
     );
     if (Array.isArray(edgeData?.urls) && edgeData.urls.length > 0) {
@@ -1022,16 +1022,17 @@ export async function resolvePlayableStream(
   const cleanArtist = artistName.split(/[,&]/)[0]?.trim() || '';
   const fullQuery = `${searchTitle} ${cleanArtist}`.trim();
 
+  // JioSaavn-First: Try direct 320kbps / 160kbps MP3 before YouTube fallback
   try {
     const [saavnDirectRes, edgeSaavnRes] = await Promise.allSettled([
       fetchJsonWithTimeout(
-        `https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(fullQuery || searchTitle)}&limit=8&page=1`,
-        2200,
+        `https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(fullQuery || searchTitle)}&limit=10&page=1`,
+        2600,
         false
       ),
       fetchJsonWithTimeout(
         `${getEdgeApiBase()}/api/stream?saavn=${encodeURIComponent(fullQuery || searchTitle)}`,
-        2500,
+        2800,
         true
       ),
     ]);
@@ -1043,10 +1044,10 @@ export async function resolvePlayableStream(
       const nonDerivative = normalized.filter(
         (cand: Track) => !DERIVATIVE_KEYWORDS.some((kw) => cand.title.toLowerCase().includes(kw))
       );
-      const bestMatch =
-        nonDerivative.find((cand: Track) => computeTitleSimilarity(searchTitle, cand.title) >= 0.45) ||
-        nonDerivative[0] ||
-        normalized[0];
+      const strictMatch = nonDerivative.find(
+        (cand: Track) => computeTitleSimilarity(searchTitle, cand.title) >= 0.65
+      );
+      const bestMatch = strictMatch || (track.source !== 'youtube' ? nonDerivative[0] : undefined);
 
       if (bestMatch) {
         const chosenUrl = preferHigh
@@ -1079,7 +1080,7 @@ export async function resolvePlayableStream(
       const edgeUrls: string[] = edgeSaavnRes.value.urls.filter(
         (u: unknown): u is string => typeof u === 'string' && u.startsWith('http')
       );
-      if (edgeUrls.length > 0) {
+      if (edgeUrls.length > 0 && track.source !== 'youtube') {
         resolvedAudioCache.set(track.id, {
           playbackMode: 'audio',
           audioUrlHigh: edgeUrls[0],
@@ -1101,7 +1102,7 @@ export async function resolvePlayableStream(
     }
   } catch {}
 
-    let primaryVideoId =
+  let primaryVideoId =
     track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId) ? track.videoId : undefined;
   let fallbackVids: string[] = [];
 
@@ -1126,7 +1127,6 @@ export async function resolvePlayableStream(
       fallbackVids = finalYtList.slice(1, 5).map((t) => t.videoId!).filter(Boolean);
     }
   }
-
 
   if (primaryVideoId) {
     const ytStreams = await resolveYouTubeAudioStreams(primaryVideoId);
@@ -1331,10 +1331,11 @@ export function rankSongsForQuery(
       if (track.itunesVerified || track.source === 'itunes') {
         score += isStrongTitleMatch || isStrongArtistMatch ? 120 : 65;
       }
-      if (track.source === 'saavn' && track.qualityLabel === '320kbps') {
-        score += 110;
+      // JioSaavn-First boost so direct 320kbps MP3s appear above YouTube fallback
+      if (track.source === 'saavn') {
+        score += track.qualityLabel === '320kbps' ? 180 : 140;
       } else if (track.source === 'youtube') {
-        score += isStrongTitleMatch || isStrongArtistMatch ? 75 : 30;
+        score += isStrongTitleMatch || isStrongArtistMatch ? 40 : 10;
       }
 
       if (isStrongTitleMatch || isStrongArtistMatch) {
@@ -3243,8 +3244,10 @@ export async function fetchRelatedTracks(
         : '';
     const queries = [
       cleanArtist ? `${cleanArtist} ${language}`.trim() : '',
+      cleanArtist ? `${cleanArtist} hits` : '',
       `${cleanOfficialTitle(seedTrack.title)} ${language}`.trim(),
       language ? `top ${language} songs 2026` : 'trending hindi punjabi top songs 2026',
+      'Arijit Singh Pritam Karan Aujla hits',
     ].filter(Boolean);
 
     for (const q of queries) {
