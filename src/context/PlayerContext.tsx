@@ -362,7 +362,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
 
   const [playbackSpeed, setPlaybackSpeedState] = useState<PlaybackSpeed>(1);
-  const [audioQuality, setAudioQualityState] = useState<AudioQuality>('high');
+  const [audioQuality, setAudioQualityState] = useState<AudioQuality>('hires');
   const [sleepTimerMode, setSleepTimerMode] = useState<SleepTimerMode>('off');
   const [sleepTimerSecondsLeft, setSleepTimerSecondsLeft] = useState<number | null>(null);
   const [autoPlayRadio, setAutoPlayRadio] = useState<boolean>(true);
