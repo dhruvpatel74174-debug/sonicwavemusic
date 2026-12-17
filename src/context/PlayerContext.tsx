@@ -624,7 +624,6 @@ if (audio.src !== safeDirect) {
   audio.src = safeDirect;
 }
 audio.playbackRate = playbackSpeedRef.current;
-audio.load();
 void audio.play().catch(() => {});
     },
     [silenceAllEnginesImmediately, startNativeTrack]
@@ -1210,16 +1209,19 @@ void audio.play().catch(() => {});
   ]);
 
   useEffect(() => {
-    const audio = document.createElement('audio');
-    audio.id = 'sonicwave-native-audio';
-    audio.preload = 'auto';
-    audio.setAttribute('playsinline', 'true');
-    audio.setAttribute('webkit-playsinline', 'true');
-    audio.style.display = 'none';
-    audio.volume = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
-    if (document.body) {
-      document.body.appendChild(audio);
+    let audio = document.getElementById('sonicwave-native-audio') as HTMLAudioElement | null;
+    if (!audio) {
+      audio = document.createElement('audio');
+      audio.id = 'sonicwave-native-audio';
+      audio.preload = 'auto';
+      audio.setAttribute('playsinline', 'true');
+      audio.setAttribute('webkit-playsinline', 'true');
+      audio.style.display = 'none';
+      if (document.body) {
+        document.body.appendChild(audio);
+      }
     }
+    audio.volume = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
     audioRef.current = audio;
 
     const prefetcher = new Audio();
@@ -1334,12 +1336,8 @@ void audio.play().catch(() => {});
 
     return () => {
       clearAudioStallTimer();
-      audio.pause();
       // audio.src = '';
-      if (audio.parentNode) {
-        audio.parentNode.removeChild(audio);
-      }
-      if (prefetchAudioRef.current) {
+       if (prefetchAudioRef.current) {
         prefetchAudioRef.current.src = '';
       }
       audio.removeEventListener('timeupdate', handleTimeUpdate);
