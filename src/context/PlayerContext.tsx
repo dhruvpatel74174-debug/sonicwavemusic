@@ -611,10 +611,14 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       fallbackUrlsRef.current = queue.slice(1);
       fallbackIdxRef.current = 0;
 
-      audio.volume = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
-      audio.src = queue[0];
-      audio.playbackRate = playbackSpeedRef.current;
-      void audio.play().catch(() => {});
+      audio.muted = isMutedRef.current;
+audio.volume = isMutedRef.current ? 0 : Math.min(1, Math.max(0, volumeRef.current));
+if (audio.src !== safeDirect) {
+  audio.src = safeDirect;
+}
+audio.playbackRate = playbackSpeedRef.current;
+audio.load();
+void audio.play().catch(() => {});
     },
     [silenceAllEnginesImmediately, startNativeTrack]
   );
@@ -700,7 +704,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     async (track: Track, explicitVideoId?: string) => {
       haltAllOtherEnginesExcept('youtube_iframe');
       if (audioRef.current) {
-        audioRef.current.removeAttribute('src');
+        // audioRef.current.removeAttribute('src');
       }
       activeEngineRef.current = 'youtube_iframe';
       setIsLoadingAudio(true);
@@ -2228,7 +2232,7 @@ setIsLoadingAudio(false);
     }
     if (audioRef.current) {
       audioRef.current.pause();
-      audioRef.current.removeAttribute('src');
+      // audioRef.current.removeAttribute('src');
     }
     youtubeIframeController.stop();
     backgroundAudioKeepAlive.stop();
