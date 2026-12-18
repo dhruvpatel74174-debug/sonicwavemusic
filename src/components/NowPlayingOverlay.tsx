@@ -767,15 +767,91 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
           <div className="max-w-lg mx-auto space-y-6">
             {/* TOP SECTION: Artwork, Live Lyric Ticker, Title, Seekbar, Transport, Utilities */}
             <section className="flex flex-col items-center pt-1">
-              {/* Large Rounded Album Artwork */}
+                            {/* Large Rounded Album Artwork */}
               <div className="w-full max-w-[330px] sm:max-w-[360px] aspect-square rounded-xl overflow-hidden mb-5 relative select-none">
-                <div id="ps-seek-badge" style={{display:"none"}} className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"><span className="px-4 py-2 rounded-full bg-black/75 text-white text-sm font-bold tracking-wide">+10s</span></div><div className="absolute inset-y-0 left-0 w-1/2 z-10" onClick={function(e){const w=window as any;const n=Date.now();const d=n-(w.__psTapT||0);if(w.__psTapSide==="L"&&d<850){w.__psTapT=n;w.__psTapAcc=(w.__psTapAcc||0)-10;seekTo(Math.max(0,youtubeIframeController.getCurrentTime()-10));const b=document.getElementById("ps-seek-badge");if(b){b.style.display="flex";b.firstElementChild!.textContent=w.__psTapAcc+"s";clearTimeout(w.__psTapTimer);w.__psTapTimer=setTimeout(function(){b.style.display="none";w.__psTapAcc=0;w.__psTapSide="";},850);}}else{w.__psTapSide="L";w.__psTapT=n;w.__psTapAcc=0;}}} /><div className="absolute inset-y-0 right-0 w-1/2 z-10" onClick={function(e){const w=window as any;const n=Date.now();const d=n-(w.__psTapT||0);if(w.__psTapSide==="R"&&d<850){w.__psTapT=n;w.__psTapAcc=(w.__psTapAcc||0)+10;seekTo(youtubeIframeController.getCurrentTime()+10);const b=document.getElementById("ps-seek-badge");if(b){b.style.display="flex";b.firstElementChild!.textContent="+"+w.__psTapAcc+"s";clearTimeout(w.__psTapTimer);w.__psTapTimer=setTimeout(function(){b.style.display="none";w.__psTapAcc=0;w.__psTapSide="";},850);}}else{w.__psTapSide="R";w.__psTapT=n;w.__psTapAcc=0;}}} /><MediaArtwork
+                <div
+                  id="ps-seek-badge"
+                  style={{ display: 'none' }}
+                  className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"
+                >
+                  <span className="px-4 py-2 rounded-full bg-black/75 text-white text-sm font-bold tracking-wide">
+                    +10s
+                  </span>
+                </div>
+                <div
+                  className="absolute inset-y-0 left-0 w-1/2 z-10"
+                  onClick={() => {
+                    const w = window as any;
+                    const n = Date.now();
+                    const d = n - (w.__psTapT || 0);
+                    if (w.__psTapSide === 'L' && d < 850) {
+                      w.__psTapT = n;
+                      if (!w.__psTapAcc) {
+                        w.__psTapBase = youtubeIframeController.getCurrentTime();
+                      }
+                      w.__psTapAcc = (w.__psTapAcc || 0) - 10;
+                      const target = Math.max(0, (w.__psTapBase || 0) + w.__psTapAcc);
+                      seekTo(target);
+                      const b = document.getElementById('ps-seek-badge');
+                      if (b) {
+                        b.style.display = 'flex';
+                        b.firstElementChild!.textContent = w.__psTapAcc + 's';
+                        clearTimeout(w.__psTapTimer);
+                        w.__psTapTimer = setTimeout(() => {
+                          b.style.display = 'none';
+                          w.__psTapAcc = 0;
+                          w.__psTapSide = '';
+                        }, 850);
+                      }
+                    } else {
+                      w.__psTapSide = 'L';
+                      w.__psTapT = n;
+                      w.__psTapAcc = 0;
+                      w.__psTapBase = youtubeIframeController.getCurrentTime();
+                    }
+                  }}
+                />
+                <div
+                  className="absolute inset-y-0 right-0 w-1/2 z-10"
+                  onClick={() => {
+                    const w = window as any;
+                    const n = Date.now();
+                    const d = n - (w.__psTapT || 0);
+                    if (w.__psTapSide === 'R' && d < 850) {
+                      w.__psTapT = n;
+                      if (!w.__psTapAcc) {
+                        w.__psTapBase = youtubeIframeController.getCurrentTime();
+                      }
+                      w.__psTapAcc = (w.__psTapAcc || 0) + 10;
+                      const target = Math.max(0, (w.__psTapBase || 0) + w.__psTapAcc);
+                      seekTo(target);
+                      const b = document.getElementById('ps-seek-badge');
+                      if (b) {
+                        b.style.display = 'flex';
+                        b.firstElementChild!.textContent = '+' + w.__psTapAcc + 's';
+                        clearTimeout(w.__psTapTimer);
+                        w.__psTapTimer = setTimeout(() => {
+                          b.style.display = 'none';
+                          w.__psTapAcc = 0;
+                          w.__psTapSide = '';
+                        }, 850);
+                      }
+                    } else {
+                      w.__psTapSide = 'R';
+                      w.__psTapT = n;
+                      w.__psTapAcc = 0;
+                      w.__psTapBase = youtubeIframeController.getCurrentTime();
+                    }
+                  }}
+                />
+                <MediaArtwork
                   src={currentTrack.image}
                   alt={currentTrack.title}
                   className="w-full h-full rounded-xl"
                   iconSize={76}
                 />
               </div>
+
 
               {/* Live Single-Line Lyric Ticker Above Song Title (only subscribes when open) */}
               {isNowPlayingOpen ? (
