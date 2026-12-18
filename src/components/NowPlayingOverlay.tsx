@@ -767,7 +767,7 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
           <div className="max-w-lg mx-auto space-y-6">
             {/* TOP SECTION: Artwork, Live Lyric Ticker, Title, Seekbar, Transport, Utilities */}
             <section className="flex flex-col items-center pt-1">
-                            {/* Large Rounded Album Artwork */}
+                                          {/* Large Rounded Album Artwork */}
               <div className="w-full max-w-[330px] sm:max-w-[360px] aspect-square rounded-xl overflow-hidden mb-5 relative select-none">
                 <div
                   id="ps-seek-badge"
@@ -784,10 +784,16 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
                     const w = window as any;
                     const n = Date.now();
                     const d = n - (w.__psTapT || 0);
+                    const getNow = () => {
+                      const a = document.querySelector('audio');
+                      return a && a.currentTime > 0
+                        ? a.currentTime
+                        : youtubeIframeController.getCurrentTime();
+                    };
                     if (w.__psTapSide === 'L' && d < 850) {
                       w.__psTapT = n;
                       if (!w.__psTapAcc) {
-                        w.__psTapBase = youtubeIframeController.getCurrentTime();
+                        w.__psTapBase = getNow();
                       }
                       w.__psTapAcc = (w.__psTapAcc || 0) - 10;
                       const target = Math.max(0, (w.__psTapBase || 0) + w.__psTapAcc);
@@ -807,7 +813,7 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
                       w.__psTapSide = 'L';
                       w.__psTapT = n;
                       w.__psTapAcc = 0;
-                      w.__psTapBase = youtubeIframeController.getCurrentTime();
+                      w.__psTapBase = getNow();
                     }
                   }}
                 />
@@ -817,10 +823,16 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
                     const w = window as any;
                     const n = Date.now();
                     const d = n - (w.__psTapT || 0);
+                    const getNow = () => {
+                      const a = document.querySelector('audio');
+                      return a && a.currentTime > 0
+                        ? a.currentTime
+                        : youtubeIframeController.getCurrentTime();
+                    };
                     if (w.__psTapSide === 'R' && d < 850) {
                       w.__psTapT = n;
                       if (!w.__psTapAcc) {
-                        w.__psTapBase = youtubeIframeController.getCurrentTime();
+                        w.__psTapBase = getNow();
                       }
                       w.__psTapAcc = (w.__psTapAcc || 0) + 10;
                       const target = Math.max(0, (w.__psTapBase || 0) + w.__psTapAcc);
@@ -840,7 +852,7 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
                       w.__psTapSide = 'R';
                       w.__psTapT = n;
                       w.__psTapAcc = 0;
-                      w.__psTapBase = youtubeIframeController.getCurrentTime();
+                      w.__psTapBase = getNow();
                     }
                   }}
                 />
@@ -851,6 +863,7 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
                   iconSize={76}
                 />
               </div>
+
 
 
               {/* Live Single-Line Lyric Ticker Above Song Title (only subscribes when open) */}
