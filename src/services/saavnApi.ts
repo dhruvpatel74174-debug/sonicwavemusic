@@ -501,10 +501,22 @@ export async function searchYouTubeMusic(query: string): Promise<Track[]> {
     return [];
   }
 }
+const RENDER_YT_BACKEND = 'https://sonicwave-yt-backend.onrender.com';
 
+async function fetchFromRenderBackend(videoId: string): Promise<string[]> {
+  try {
+    const res = await fetch(`${RENDER_YT_BACKEND}/stream?v=${encodeURIComponent(videoId)}`);
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data?.urls) ? data.urls : [];
+  } catch {
+    return [];
+  }
+}
 export async function resolveYouTubeAudioStreams(videoId: string): Promise<string[]> {
   if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return [];
-
+const renderUrls = await fetchFromRenderBackend(videoId);
+  if (renderUrls.length > 0) return renderUrls;
   try {
     const nativeBridge = (window as unknown as {
       AndroidMediaBridge?: { resolveYouTubeAudio?: (vid: string) => string };
