@@ -211,55 +211,75 @@ export const ImportPlaylistView: React.FC<ImportPlaylistViewProps> = ({
       const batch = uniqueQueries.slice(i, i + 4);
       const batchResults = await Promise.all(
         batch.map(async (q) => {
-          try {
-           const results = await searchSongs(q, 8, 0, true);
-              if (!results || results.length === 0) return null;
+          try {const results = await searchSongs(q, 20, 0, true);
+           if (!results || results.length === 0) return null;
 
-              const qLower = q.toLowerCase();
-              const qWords = qLower
-                .replace(/[^a-z0-9\s]/g, ' ')
-                .split(/\s+/)
-                .filter((w) => w.length > 1);
+           const qLower = q.toLowerCase();
+           const qWords = qLower
+             .replace(/[^a-z0-9\s]/g, ' ')
+             .split(/\s+/)
+             .filter((w) => w.length > 1);
 
-              let best = results[0];
-              let bestScore = -1000;
+           let best = results[0];
+           let bestScore = -1000;
 
-              for (const r of results) {
-                const title = String((r as any).title || (r as any).name || '').toLowerCase();
-                const artist = String(
-                  (r as any).artist ||
-                    (r as any).primaryArtists ||
-                    (r as any).artists ||
-                    ''
-                ).toLowerCase();
-                const combined = `${title} ${artist}`;
+           for (const r of results) {
+             const title = String((r as any).title || (r as any).name || '').toLowerCase();
+             const artist = String(
+               (r as any).artist ||
+                 (r as any).primaryArtists ||
+                 (r as any).artists ||
+                 ''
+             ).toLowerCase();
+             const album = String((r as any).album || '').toLowerCase();
+             const combined = `${title} ${artist} ${album}`;
 
-                let score = 0;
+             let score = 0;
+             let artistMatched = false;
 
-                // Match query words (song + artist)
-                for (const w of qWords) {
-                  if (title.includes(w)) score += 3;
-                  if (artist.includes(w)) score += 5;
-                }
+             for (const w of qWords) {
+               if (title.includes(w)) score += 3;
+               if (artist.includes(w)) {
+                 score += 20;
+                 artistMatched = true;
+               }
+             }
 
-                // Exact title word bonus
-                if (title && qLower.includes(title)) score += 6;
+             // Exact title bonus
+             if (title && qLower.includes(title)) score += 6;
 
-                // Penalize covers/karaoke/slowed if not in query
-                const badWords = ['karaoke', 'cover', 'tribute', 'instrumental', 'ringtone', 'lofi', 'slowed'];
-                for (const bw of badWords) {
-                  if (combined.includes(bw) && !qLower.includes(bw)) {
-                    score -= 10;
-                  }
-                }
+             // Original gaano ke plays/views zyada hote hain
+             const plays = Number((r as any).playCount || (r as any).play_count || 0);
+             if (plays > 100000) score += 5;
 
-                if (score > bestScore) {
-                  bestScore = score;
-                  best = r;
-                }
-              }
+             // Covers / instrumental / Chill Darling ko penalty
+             const badWords = [
+               'karaoke',
+               'cover',
+               'tribute',
+               'instrumental',
+               'ringtone',
+               'lofi',
+               'slowed',
+               'chill darling',
+             ];
+             for (const bw of badWords) {
+               if (combined.includes(bw) && !qLower.includes(bw)) {
+                 score -= 30;
+               }
+             }
 
-              return best || null;
+             if (!artistMatched && qWords.length > 1) {
+               score -= 5;
+             }
+
+             if (score > bestScore) {
+               bestScore = score;
+               best = r;
+             }
+           }
+
+           return best || null;
           } catch {
             return null;
           }
