@@ -54,13 +54,12 @@ export async function onRequestGet(context: { request: Request }) {
     }
 
     const tracks = entity.trackList
-      .map((t: any) => {
-        const title = t?.title || '';
-        const artist = t?.subtitle || '';
-        return `${title} ${artist}`.trim();
-      })
-      .filter(Boolean);
-
+      .map((t: any) => ({
+        title: (t?.title || '').trim(),
+        artist: (t?.subtitle || '').trim(),
+      }))
+      .filter((t: { title: string; artist: string }) => Boolean(t.title));
+    
     return new Response(
       JSON.stringify({
         title: entity.name || entity.title || 'Spotify Playlist',
