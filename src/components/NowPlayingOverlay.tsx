@@ -822,8 +822,10 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
                 <div
                   className="absolute inset-y-0 right-0 w-1/2 z-10"
                   onClick={() => {
-                    const w = window as any;
-                                        const getNow = () => {
+                                        const w = window as any;
+                    const n = Date.now();
+                    const d = n - (w.__psTapT || 0);
+                    const getNow = () => {
                       const s = document.querySelector(
                         'input[aria-label="Seek track position"]'
                       ) as HTMLInputElement | null;
@@ -831,8 +833,6 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
                       return v > 0 ? v : youtubeIframeController.getCurrentTime();
                     };
 
-                        : youtubeIframeController.getCurrentTime();
-                    };
                     if (w.__psTapSide === 'R' && d < 850) {
                       w.__psTapT = n;
                       if (!w.__psTapAcc) {
