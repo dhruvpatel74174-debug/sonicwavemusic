@@ -1025,9 +1025,8 @@ export async function resolvePlayableStream(
   // JioSaavn-First: Strict Title + Artist Match so wrong covers never play
   try {
     const [saavnDirectRes, edgeSaavnRes] = await Promise.allSettled([
-      fetchJsonWithTimeout(
-        `https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(fullQuery || searchTitle)}&limit=10&page=1`,
-        2600,
+      saavnFetch(
+        `/search/songs?query=${encodeURIComponent(fullQuery || searchTitle)}&limit=10&page=1`,
         false
       ),
       fetchJsonWithTimeout(
@@ -1052,7 +1051,10 @@ export async function resolvePlayableStream(
             `${cand.artistText} ${cand.title}`
           )
       );
-      const bestMatch = strictMatch;
+      const exactTitleFallback = nonDerivative.find(
+        (cand: Track) => computeTitleSimilarity(searchTitle, cand.title) >= 0.88
+      );
+      const bestMatch = strictMatch || exactTitleFallback;
 
       if (bestMatch) {
         const chosenUrl = preferHigh
