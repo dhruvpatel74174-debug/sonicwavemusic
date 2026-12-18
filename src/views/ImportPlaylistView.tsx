@@ -212,8 +212,54 @@ export const ImportPlaylistView: React.FC<ImportPlaylistViewProps> = ({
       const batchResults = await Promise.all(
         batch.map(async (q) => {
           try {
-            const results = await searchSongs(q, 8, 0, true);
-            return results[0] || null;
+           const results = await searchSongs(q, 8, 0, true);
+              if (!results || results.length === 0) return null;
+
+              const qLower = q.toLowerCase();
+              const qWords = qLower
+                .replace(/[^a-z0-9\s]/g, ' ')
+                .split(/\s+/)
+                .filter((w) => w.length > 1);
+
+              let best = results[0];
+              let bestScore = -1000;
+
+              for (const r of results) {
+                const title = String((r as any).title || (r as any).name || '').toLowerCase();
+                const artist = String(
+                  (r as any).artist ||
+                    (r as any).primaryArtists ||
+                    (r as any).artists ||
+                    ''
+                ).toLowerCase();
+                const combined = `${title} ${artist}`;
+
+                let score = 0;
+
+                // Match query words (song + artist)
+                for (const w of qWords) {
+                  if (title.includes(w)) score += 3;
+                  if (artist.includes(w)) score += 5;
+                }
+
+                // Exact title word bonus
+                if (title && qLower.includes(title)) score += 6;
+
+                // Penalize covers/karaoke/slowed if not in query
+                const badWords = ['karaoke', 'cover', 'tribute', 'instrumental', 'ringtone', 'lofi', 'slowed'];
+                for (const bw of badWords) {
+                  if (combined.includes(bw) && !qLower.includes(bw)) {
+                    score -= 10;
+                  }
+                }
+
+                if (score > bestScore) {
+                  bestScore = score;
+                  best = r;
+                }
+              }
+
+              return best || null;
           } catch {
             return null;
           }
