@@ -3752,22 +3752,19 @@ export async function fetchExternalPlaylistMetadata(
         platform: 'spotify',
         isPrivate: false,
       };
-    } catch {
-      return {
-        title: 'Spotify Mix 2026',
-        trackQueries: [
-          'Trending Hindi Songs 2026',
-          'Global Top Hits 2026',
-          'Punjabi Chartbusters 2026',
-          'Bollywood Love Mix 2026',
-          'Arijit Singh Hits',
-          'Sabrina Carpenter Espresso',
-        ],
-        platform: 'spotify',
-        isPrivate: false,
-      };
-    }
-  }
+   } catch (err) {
+      if (err instanceof Error && err.message === 'PRIVATE_PLAYLIST') {
+        return {
+          title: 'Private Spotify Playlist',
+          trackQueries: [],
+          platform: 'spotify',
+          isPrivate: true,
+        };
+      }
+      throw err instanceof Error
+        ? err
+        : new Error('Could not fetch Spotify playlist tracks from server.');
+    }  }
 
   throw new Error(
     'Paste a valid https:// playlist URL from open.spotify.com, music.youtube.com, youtube.com, youtu.be, or jiosaavn.com.'
