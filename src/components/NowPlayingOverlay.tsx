@@ -784,12 +784,14 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
                     const w = window as any;
                     const n = Date.now();
                     const d = n - (w.__psTapT || 0);
-                    const getNow = () => {
-                      const a = document.querySelector('audio');
-                      return a && a.currentTime > 0
-                        ? a.currentTime
-                        : youtubeIframeController.getCurrentTime();
+                                        const getNow = () => {
+                      const s = document.querySelector(
+                        'input[aria-label="Seek track position"]'
+                      ) as HTMLInputElement | null;
+                      const v = s ? Number(s.value) : 0;
+                      return v > 0 ? v : youtubeIframeController.getCurrentTime();
                     };
+
                     if (w.__psTapSide === 'L' && d < 850) {
                       w.__psTapT = n;
                       if (!w.__psTapAcc) {
@@ -821,12 +823,14 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
                   className="absolute inset-y-0 right-0 w-1/2 z-10"
                   onClick={() => {
                     const w = window as any;
-                    const n = Date.now();
-                    const d = n - (w.__psTapT || 0);
-                    const getNow = () => {
-                      const a = document.querySelector('audio');
-                      return a && a.currentTime > 0
-                        ? a.currentTime
+                                        const getNow = () => {
+                      const s = document.querySelector(
+                        'input[aria-label="Seek track position"]'
+                      ) as HTMLInputElement | null;
+                      const v = s ? Number(s.value) : 0;
+                      return v > 0 ? v : youtubeIframeController.getCurrentTime();
+                    };
+
                         : youtubeIframeController.getCurrentTime();
                     };
                     if (w.__psTapSide === 'R' && d < 850) {
