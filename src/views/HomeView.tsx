@@ -27,6 +27,8 @@ import { fetchHomeFeed, fetchLanguageHubFeed, fetchNewReleases } from '../servic
 import { getGreeting, pickGradientColor } from '../utils/format';
 import { MediaArtwork } from '../components/MediaArtwork';
 import { TrackCard } from '../components/TrackCard';
+import { RecentlyPlayedSection } from '../components/RecentlyPlayedSection';
+
 
 interface DailyMixCardData {
   id: string;
@@ -742,6 +744,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
         {sections.length > 0 && (
           <>
+                     <RecentlyPlayedSection onPlayTrack={playTrack} />
+
             {showMadeForYou && dailyMixes.length > 0 && (
               <section aria-labelledby="section-daily-mixes">
                 <div className="flex items-end justify-between gap-4 mb-4">
