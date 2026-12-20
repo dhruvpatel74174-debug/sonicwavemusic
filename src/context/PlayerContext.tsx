@@ -1438,6 +1438,8 @@ void audio.play().catch(() => {});
   useEffect(() => {
     const audio = audioRef.current;
     if (!currentTrack) return;
+     addRecentlyPlayed(currentTrack);
+
 
     let cancelled = false;
     let skipTimer: number | null = null;
