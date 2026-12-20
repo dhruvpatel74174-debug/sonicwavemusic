@@ -26,6 +26,7 @@ import { youtubeIframeController } from '../services/youtubeIframePlayer';
 import { backgroundAudioKeepAlive } from '../services/backgroundAudioKeepAlive';
 import { upgradeToHttpsUrl } from '../utils/security';
 import { useGuest } from './GuestContext';
+import { addRecentlyPlayed } from '../utils/recentlyPlayed';
 
 export const EQ_FREQUENCIES = [60, 230, 910, 3600, 14000] as const;
 export const EQ_LABELS = ['60Hz', '230Hz', '910Hz', '3.6kHz', '14kHz'] as const;
